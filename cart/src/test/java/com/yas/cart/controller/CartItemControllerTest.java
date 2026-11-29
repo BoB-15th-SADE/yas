@@ -48,6 +48,13 @@ class CartItemControllerTest {
     @MockitoBean
     private CartItemService cartItemService;
 
+    @Test
+    void testCiScanCheckReturnsFixedStatus() throws Exception {
+        mockMvc.perform(get("/storefront/cart/ci-scan-check"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("ok"));
+    }
+
     @Nested
     class AddToCartTest {
 
