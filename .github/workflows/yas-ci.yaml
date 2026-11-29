@@ -113,11 +113,3 @@ jobs:
         with:
           name: sade-code-scan-${{ github.sha }}
           path: sade-code-scan-results/
-
-  release-images:
-    name: Release images to GHCR
-    needs: [backend, frontend, sade-code-scan]
-    permissions:
-      contents: read
-      packages: write
-    uses: ./.github/workflows/images.yml
