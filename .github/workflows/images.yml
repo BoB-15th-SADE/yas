@@ -4,7 +4,7 @@
 # Other fork builds use yas-poc-<service>, separate from the protected upstream mirror packages.
 # Only services whose folder changed are rebuilt; common-library, pom.xml or this file rebuild all.
 # Tags: sha-<short> for the exact commit and the branch name; OCI labels come from docker/metadata-action.
-# Same build as YAS's own CI (JDK 25 temurin, Maven, the service's Dockerfile) but tests do not gate the image.
+# Direct sade-poc pushes publish independently; feat/ci calls this workflow after its CI checks.
 name: images
 
 on:
@@ -32,6 +32,7 @@ on:
       - pom.xml
       - .github/workflows/images.yml
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
