@@ -44,3 +44,35 @@ jobs:
       - name: Run Storefront usability tests
         if: matrix.app == 'storefront'
         run: npm run test:usability
+
+  sade-code-scan:
+    name: Request SADE code scan
+    runs-on: ubuntu-latest
+    if: github.event.deleted == false
+    steps:
+      - name: Request scan for the pushed commit
+        shell: bash
+        env:
+          SADE_URL: ${{ vars.SADE_URL }}
+          SADE_SOURCE_ID: ${{ vars.SADE_SOURCE_ID }}
+          SADE_API_TOKEN: ${{ secrets.SADE_API_TOKEN }}
+        run: |
+          : "${SADE_URL:?Set the SADE_URL variable}"
+          : "${SADE_SOURCE_ID:?Set the SADE_SOURCE_ID variable}"
+
+          payload=$(jq -n \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg branch "$GITHUB_REF_NAME" \
+            --arg commit "$GITHUB_SHA" \
+            '{repo: $repo, branch: $branch, commit: $commit}')
+
+          headers=()
+          if [[ -n "$SADE_API_TOKEN" ]]; then
+            headers+=(-H "Authorization: Bearer $SADE_API_TOKEN")
+          fi
+
+          curl --fail-with-body --silent --show-error --max-time 30 \
+            "${headers[@]}" \
+            --json "$payload" \
+            "${SADE_URL%/}/api/v1/sources/code/${SADE_SOURCE_ID}/scans" \
+            | jq -e '{job_id, scan_id} | select(.job_id and .scan_id)'

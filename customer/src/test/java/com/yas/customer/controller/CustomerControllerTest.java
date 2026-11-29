@@ -54,6 +54,14 @@ class CustomerControllerTest {
     }
 
     @Test
+    void testCiScanCheckReturnsFixedStatus() throws Exception {
+        mockMvc.perform(MockMvcRequestBuilders.get(BACK_OFFICE_CUSTOMER_BASE_URL + "/ci-scan-check"))
+            .andExpect(MockMvcResultMatchers.status().isOk())
+            .andExpect(MockMvcResultMatchers.content().contentTypeCompatibleWith("application/json"))
+            .andExpect(MockMvcResultMatchers.content().json("{\"status\":\"ok\"}"));
+    }
+
+    @Test
     void testGetCustomers_whenNormalCase_responseCustomerListVm() throws Exception {
 
         CustomerListVm customerListVm = new CustomerListVm(
