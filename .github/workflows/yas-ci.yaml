@@ -46,33 +46,70 @@ jobs:
         run: npm run test:usability
 
   sade-code-scan:
-    name: Request SADE code scan
-    runs-on: ubuntu-latest
+    name: Scan code in SADE
+    runs-on: [self-hosted, sade-local]
+    timeout-minutes: 30
     if: github.event.deleted == false
     steps:
-      - name: Request scan for the pushed commit
+      - name: Request and verify scan of the pushed commit
         shell: bash
         env:
           SADE_URL: ${{ vars.SADE_URL }}
           SADE_SOURCE_ID: ${{ vars.SADE_SOURCE_ID }}
-          SADE_API_TOKEN: ${{ secrets.SADE_API_TOKEN }}
+          SADE_CA_CERT: ${{ vars.SADE_CA_CERT }}
         run: |
+          set -euo pipefail
           : "${SADE_URL:?Set the SADE_URL variable}"
           : "${SADE_SOURCE_ID:?Set the SADE_SOURCE_ID variable}"
+          base="${SADE_URL%/}"
+          request=(--fail-with-body --silent --show-error --max-time 30)
+          if [[ -n "${SADE_CA_CERT:-}" ]]; then request+=(--cacert "$SADE_CA_CERT"); fi
+          payload=$(jq -n --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" --arg commit "$GITHUB_SHA" '{repo: $repo, branch: $branch, commit: $commit}')
+          response=$(curl "${request[@]}" --json "$payload" "$base/api/v1/sources/code/$SADE_SOURCE_ID/scans")
+          job_id=$(jq -er '.job_id' <<< "$response")
+          scan_id=$(jq -er '.scan_id' <<< "$response")
 
-          payload=$(jq -n \
-            --arg repo "$GITHUB_REPOSITORY" \
-            --arg branch "$GITHUB_REF_NAME" \
-            --arg commit "$GITHUB_SHA" \
-            '{repo: $repo, branch: $branch, commit: $commit}')
+          status=
+          for ((attempt=0; attempt<240; attempt++)); do
+            job=$(curl "${request[@]}" "$base/api/v1/jobs/$job_id")
+            status=$(jq -er '.status' <<< "$job")
+            if [[ "$status" == done ]]; then break; fi
+            if [[ "$status" == failed || "$status" == superseded ]]; then
+              jq -r '.error // "Code scan failed"' <<< "$job" >&2
+              exit 1
+            fi
+            sleep 5
+          done
+          [[ "$status" == done ]] || { echo "Code scan timed out" >&2; exit 1; }
 
-          headers=()
-          if [[ -n "$SADE_API_TOKEN" ]]; then
-            headers+=(-H "Authorization: Bearer $SADE_API_TOKEN")
-          fi
+          detail=$(curl "${request[@]}" "$base/api/v1/sources/code/scans/$scan_id")
+          jq -e --arg commit "$GITHUB_SHA" '.repo.commit == $commit and (.scan_status == "completed" or .scan_status == "partial")' <<< "$detail" >/dev/null
+          mkdir -p sade-code-scan-results
+          while IFS= read -r name; do
+            case "$name" in
+              code_inventory|code_flow|code_evidence) file="$name.json" ;;
+              openapi/*)
+                service="${name#openapi/}"
+                [[ "$service" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "Invalid artifact name" >&2; exit 1; }
+                file="OpenAPI/$service.json" ;;
+              *) echo "Unexpected artifact name: $name" >&2; exit 1 ;;
+            esac
+            mkdir -p "sade-code-scan-results/$(dirname "$file")"
+            curl "${request[@]}" --output "sade-code-scan-results/$file" "$base/api/v1/sources/code/scans/$scan_id/artifacts/$name"
+          done < <(jq -r '.artifacts[].name' <<< "$detail")
+          jq -e --arg commit "$GITHUB_SHA" '.repo.commit == $commit' sade-code-scan-results/code_inventory.json >/dev/null
 
-          curl --fail-with-body --silent --show-error --max-time 30 \
-            "${headers[@]}" \
-            --json "$payload" \
-            "${SADE_URL%/}/api/v1/sources/code/${SADE_SOURCE_ID}/scans" \
-            | jq -e '{job_id, scan_id} | select(.job_id and .scan_id)'
+          mapped=
+          for ((attempt=0; attempt<60; attempt++)); do
+            inventories=$(curl "${request[@]}" "$base/api/v1/sources/code/inventories?limit=500")
+            mapped=$(jq -r --arg scan "$scan_id" '.items[] | select(.scan_id == $scan) | .mapped_run_id // empty' <<< "$inventories")
+            if [[ -n "$mapped" ]]; then break; fi
+            sleep 5
+          done
+          [[ -n "$mapped" ]] || { echo "Dashboard mapping timed out" >&2; exit 1; }
+          count=$(jq '.apis | length' sade-code-scan-results/code_inventory.json)
+          printf 'Scan %s: %s APIs, status %s, dashboard run %s\n' "$scan_id" "$count" "$(jq -r '.scan_status' <<< "$detail")" "$mapped" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sade-code-scan-${{ github.sha }}
+          path: sade-code-scan-results/
