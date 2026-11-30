@@ -75,10 +75,10 @@ jobs:
         run: bash .github/scripts/sade_scan.sh first
       - name: Install payment reactor dependencies
         shell: bash
-        run: ./payment/mvnw -B -f pom.xml -pl payment -am org.codehaus.mojo:flatten-maven-plugin:1.6.0:flatten -DflattenMode=resolveCiFriendlies -DupdatePomFile=true -DskipTests install
+        run: (cd payment && sh mvnw -B -f ../pom.xml -pl payment -am org.codehaus.mojo:flatten-maven-plugin:1.6.0:flatten -DflattenMode=resolveCiFriendlies -DupdatePomFile=true -DskipTests install)
       - name: Resolve the actual payment dependencies
         shell: bash
-        run: ./payment/mvnw -B -f pom.xml -pl payment org.apache.maven.plugins:maven-dependency-plugin:3.7.1:tree -DoutputType=json -DoutputFile="$GITHUB_WORKSPACE/sade-evidence/dependencies.json"
+        run: (cd payment && sh mvnw -B -f ../pom.xml -pl payment org.apache.maven.plugins:maven-dependency-plugin:3.7.1:tree -DoutputType=json -DoutputFile="$GITHUB_WORKSPACE/sade-evidence/dependencies.json")
       - name: Build and install the pinned SADE javac plugin
         shell: bash
         run: |
@@ -86,10 +86,10 @@ jobs:
           javac -d sade-evidence/plugin-classes sade-tool/deploy/integrations/spring/compiler/Plugin.java
           cp -R sade-tool/deploy/integrations/spring/compiler/META-INF sade-evidence/plugin-classes/
           jar --create --file sade-evidence/sade-javac-plugin.jar -C sade-evidence/plugin-classes .
-          ./payment/mvnw -B -f pom.xml org.apache.maven.plugins:maven-install-plugin:3.1.4:install-file \
+          (cd payment && sh mvnw -B -f ../pom.xml org.apache.maven.plugins:maven-install-plugin:3.1.4:install-file \
             -Dfile="$GITHUB_WORKSPACE/sade-evidence/sade-javac-plugin.jar" \
             -DgroupId=com.example.sade -DartifactId=sade-javac-plugin \
-            -Dversion=273f1b6 -Dpackaging=jar
+            -Dversion=273f1b6 -Dpackaging=jar)
       - name: Prepare approved sources and resolved JARs
         shell: bash
         run: |
@@ -106,11 +106,11 @@ jobs:
             --approval sade-evidence/approval.json \
             --report sade-evidence/compiler-symbols.tsv \
             --output sade-evidence/approved.tsv
-          ./payment/mvnw -B -f pom.xml -pl payment -Psade-ci clean compile \
+          (cd payment && sh mvnw -B -f ../pom.xml -pl payment -Psade-ci clean compile \
             -Dsade.plugin.version=273f1b6 \
             -Dsade.source.root="$GITHUB_WORKSPACE/payment" \
             -Dsade.approved.tsv="$GITHUB_WORKSPACE/sade-evidence/approved.tsv" \
-            -Dsade.report.out="$GITHUB_WORKSPACE/sade-evidence/compiler-symbols.tsv"
+            -Dsade.report.out="$GITHUB_WORKSPACE/sade-evidence/compiler-symbols.tsv")
           python sade-tool/deploy/integrations/spring/ci_scan.py package \
             --approval sade-evidence/approval.json \
             --report sade-evidence/compiler-symbols.tsv \
