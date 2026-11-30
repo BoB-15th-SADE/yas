@@ -69,8 +69,15 @@ done < <(jq -r '.artifacts[].name' <<< "$detail")
 jq -e --arg commit "$GITHUB_SHA" '.repo.commit == $commit' \
   sade-code-scan-results/code_inventory.json >/dev/null
 jq -e --arg build "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-  '.payload.build.build_id == $build and .payload.build.module == "payment" and (.payload.ci_enrichment.compiler.status == "accepted" or .payload.ci_enrichment.compiler.status == "partial")' \
+  --slurpfile report sade-evidence/sade-build-evidence.json \
+  '.payload.build.build_id == $build and .payload.build.module == "payment"
+    and .payload.build.artifact_sha256 == $report[0].build.sha256
+    and (.payload.ci_enrichment.compiler.status == "accepted" or .payload.ci_enrichment.compiler.status == "partial")' \
   sade-code-scan-results/code_evidence.json >/dev/null
+jq -e --slurpfile report sade-evidence/sade-build-evidence.json '
+  any(.build_evidence[]?; .service == "payment" and .revision_match == "match"
+    and .build == $report[0].build and .dependencies == $report[0].dependencies)
+  ' sade-code-scan-results/code_inventory.json >/dev/null
 
 mapped=
 for ((attempt=0; attempt<60; attempt++)); do

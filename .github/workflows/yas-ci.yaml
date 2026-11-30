@@ -69,6 +69,12 @@ jobs:
           cache: maven
       - name: Check runner Python
         run: python3.12 --version
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        env:
+          RUNNER_TOOL_CACHE: ${{ runner.temp }}/sade-uv-tool-cache
+        with:
+          version: '0.12.6'
+          enable-cache: false
       - name: First scan for source manifest
         shell: bash
         run: bash .github/scripts/sade_scan.sh first
@@ -96,7 +102,7 @@ jobs:
             --first-scan sade-evidence/first-code-evidence.json \
             --dependency-tree sade-evidence/dependencies.json \
             --output-dir sade-evidence
-      - name: Compile payment with SADE symbols
+      - name: Package payment with SADE symbols
         shell: bash
         env:
           PYTHONPATH: ${{ github.workspace }}/sade-tool/libs/sade-common/src
@@ -105,13 +111,39 @@ jobs:
             --approval sade-evidence/approval.json \
             --report sade-evidence/compiler-symbols.tsv \
             --output sade-evidence/approved.tsv
-          (cd payment && sh mvnw -B -f ../pom.xml -pl payment -Psade-ci clean compile \
+          (cd payment && sh mvnw -B -f ../pom.xml -pl payment -Psade-ci clean package \
+            -Dmaven.test.skip=true \
             -Dsade.plugin.version=273f1b6 \
             -Dsade.source.root="$GITHUB_WORKSPACE/payment" \
             -Dsade.approved.tsv="$GITHUB_WORKSPACE/sade-evidence/approved.tsv" \
             -Dsade.report.out="$GITHUB_WORKSPACE/sade-evidence/compiler-symbols.tsv")
+      - name: Collect evidence from the packaged payment JAR
+        shell: bash
+        run: |
+          jars=(payment/target/payment-*.jar)
+          if [[ ${#jars[@]} -ne 1 || ! -f ${jars[0]} ]]; then
+            echo 'Expected exactly one packaged payment JAR' >&2
+            exit 1
+          fi
+          uv run --project sade-tool --frozen --no-dev --package sade-code-worker \
+            --python "$(command -v python3.12)" --no-managed-python \
+            python -m sade_code_worker.scan.build_evidence \
+            --jar "${jars[0]}" --service payment --revision "$GITHUB_SHA" \
+            --out sade-evidence/sade-build-evidence.json
+          jq -e --slurpfile report sade-evidence/sade-build-evidence.json '
+            (.approved_dependencies | to_entries[] | select(.key | startswith("com.yas:payment-paypal:"))
+              | .value.binary.sha256) as $compiler_jar
+            | [$report[0].dependencies[] | select(.sha256 == $compiler_jar)] as $matches
+            | if ($matches | length) == 1 then .build.artifact_sha256 = $report[0].build.sha256
+              else error("Packaged payment-paypal JAR does not match the compiler dependency") end
+          ' sade-evidence/approval.json > sade-evidence/packaged-approval.json
+      - name: Package SADE scan input
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}/sade-tool/libs/sade-common/src
+        run: |
           python3.12 sade-tool/deploy/integrations/spring/ci_scan.py package \
-            --approval sade-evidence/approval.json \
+            --approval sade-evidence/packaged-approval.json \
             --report sade-evidence/compiler-symbols.tsv \
             --resolved-gavs sade-evidence/resolved-gavs.json \
             --output sade-evidence/sade-ci-input.json
@@ -119,7 +151,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: sade-code-evidence
-          path: sade-evidence/sade-ci-input.json
+          path: |
+            sade-evidence/sade-ci-input.json
+            sade-evidence/sade-build-evidence.json
           if-no-files-found: error
       - name: Verify enriched scan of the pushed commit
         shell: bash
