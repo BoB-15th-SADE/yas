@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-phase=${1:?Use first or final}
+phase=${1:?Use first, final or deployed}
 : "${SADE_URL:?Set the SADE_URL variable}"
 : "${SADE_SOURCE_ID:?Set the SADE_SOURCE_ID variable}"
 base=${SADE_URL%/}
@@ -12,7 +12,18 @@ if [[ "$phase" == first ]]; then
   payload=$(jq -n --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" \
     --arg commit "$GITHUB_SHA" '{repo:$repo,branch:$branch,commit:$commit}')
 elif [[ "$phase" == final ]]; then
+  build_id=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
   payload=$(jq '{repo,branch,scan_root,build,commit:.build.commit}' sade-evidence/sade-ci-input.json)
+elif [[ "$phase" == deployed ]]; then
+  build_id=${SADE_CI_BUILD_ID:?Set the verified CI build ID}
+  digest=$(jq -er --arg commit "$GITHUB_SHA" '
+    select(.service == "payment" and .build.revision == $commit)
+    | .build.sha256 | select(test("^[0-9a-f]{64}$"))
+  ' sade-evidence/sade-build-evidence.json)
+  payload=$(jq -n --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" \
+    --arg commit "$GITHUB_SHA" --arg build "$build_id" --arg digest "$digest" \
+    '{repo:$repo,branch:$branch,commit:$commit,
+      build:{commit:$commit,module:"payment",build_id:$build,artifact_sha256:$digest}}')
 else
   echo "Unknown scan phase: $phase" >&2
   exit 1
@@ -68,15 +79,18 @@ done < <(jq -r '.artifacts[].name' <<< "$detail")
 
 jq -e --arg commit "$GITHUB_SHA" '.repo.commit == $commit' \
   sade-code-scan-results/code_inventory.json >/dev/null
-jq -e --arg build "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+jq -e --arg build "$build_id" \
   --slurpfile report sade-evidence/sade-build-evidence.json \
   '.payload.build.build_id == $build and .payload.build.module == "payment"
     and .payload.build.artifact_sha256 == $report[0].build.sha256
     and (.payload.ci_enrichment.compiler.status == "accepted" or .payload.ci_enrichment.compiler.status == "partial")' \
   sade-code-scan-results/code_evidence.json >/dev/null
-jq -e --slurpfile report sade-evidence/sade-build-evidence.json '
+jq -e --arg phase "$phase" --slurpfile report sade-evidence/sade-build-evidence.json '
   any(.build_evidence[]?; .service == "payment" and .revision_match == "match"
-    and .build == $report[0].build and .dependencies == $report[0].dependencies)
+    and .build == $report[0].build and .dependencies == $report[0].dependencies
+    and ($phase != "deployed" or (.ci_build_match == "match"
+      and .capture == $report[0].capture and .registered_routes == $report[0].registered_routes
+      and .gateway_routes == $report[0].gateway_routes)))
   ' sade-code-scan-results/code_inventory.json >/dev/null
 
 mapped=

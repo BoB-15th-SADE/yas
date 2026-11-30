@@ -1,0 +1,164 @@
+name: YAS payment deployment evidence
+
+on:
+  workflow_dispatch:
+    inputs:
+      ci_run_id:
+        description: Successful YAS CI run that produced the deployed payment JAR
+        required: true
+        type: string
+      environment:
+        description: GitHub environment where payment was deployed
+        required: true
+        type: environment
+      deployment_version:
+        description: Service version of the running deployment
+        required: true
+        type: string
+      config_revision:
+        description: Revision of the configuration applied by CD
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      ci_run_id:
+        required: true
+        type: string
+      environment:
+        required: true
+        type: string
+      deployment_version:
+        required: true
+        type: string
+      config_revision:
+        required: false
+        type: string
+      release_image:
+        required: false
+        type: string
+      release_attempt:
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  capture:
+    name: Deploy or record the verified payment build
+    if: github.repository == 'BoB-15th-SADE/yas' && github.ref == 'refs/heads/feat/ci'
+    environment: ${{ inputs.environment }}
+    runs-on: [self-hosted, '${{ vars.SADE_PAYMENT_DEPLOY_RUNNER || ''sade-local'' }}']
+    timeout-minutes: 30
+    concurrency:
+      group: yas-payment-deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    outputs:
+      build_id: ${{ steps.ci.outputs.build_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: BoB-15th-SADE/sade-api
+          ref: 28174dd98e5ddcbd86df2908bd44ddcff4398baa
+          path: sade-tool
+      - name: Verify the release comes from this commit
+        id: ci
+        uses: actions/github-script@v7
+        env:
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
+          RELEASE_IMAGE: ${{ inputs.release_image }}
+          RELEASE_ATTEMPT: ${{ inputs.release_attempt }}
+        with:
+          script: |
+            const runId = Number(process.env.CI_RUN_ID);
+            if (!/^[1-9][0-9]*$/.test(process.env.CI_RUN_ID) || !Number.isSafeInteger(runId)) {
+              core.setFailed('Expected a numeric YAS CI run ID');
+              return;
+            }
+            const { data: run } = await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: runId });
+            const repo = `${context.repo.owner}/${context.repo.repo}`.toLowerCase();
+            const deploying = Boolean(process.env.RELEASE_IMAGE);
+            const attempt = deploying ? Number(process.env.RELEASE_ATTEMPT) : run.run_attempt;
+            if (repo !== 'bob-15th-sade/yas' || run.head_repository?.full_name.toLowerCase() !== repo ||
+                run.head_branch !== 'feat/ci' || run.head_sha !== context.sha ||
+                run.path.split('@')[0] !== '.github/workflows/yas-ci.yaml' ||
+                (deploying ? !(runId === context.runId && run.status === 'in_progress') : run.conclusion !== 'success') ||
+                !Number.isSafeInteger(attempt) || attempt < 1 || attempt > run.run_attempt) {
+              core.setFailed('Use the verified YAS CI release for the exact feat/ci commit being deployed');
+              return;
+            }
+            core.setOutput('release', `yas-payment-release-${attempt}`);
+            core.setOutput('build_id', `${runId}-${attempt}`);
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.ci.outputs.release }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.ci_run_id }}
+          path: sade-release
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        env:
+          RUNNER_TOOL_CACHE: ${{ runner.temp }}/sade-uv-tool-cache
+        with:
+          version: '0.12.6'
+          enable-cache: false
+      - name: Deploy the approved payment image on PC3
+        if: inputs.release_image != ''
+        id: deploy
+        shell: bash
+        env:
+          SADE_PAYMENT_RELEASE_IMAGE: ${{ inputs.release_image }}
+          SADE_PAYMENT_OPS_DIR: ${{ vars.SADE_PAYMENT_OPS_DIR }}
+          SADE_ENVIRONMENT: ${{ inputs.environment }}
+          SADE_PAYMENT_MAPPINGS_PORT: ${{ vars.SADE_PAYMENT_MAPPINGS_PORT }}
+        run: bash .github/scripts/deploy_payment.sh sade-release/payment.jar
+      - name: Collect evidence from the running payment container
+        shell: bash
+        env:
+          SADE_CI_BUILD_ID: ${{ steps.ci.outputs.build_id }}
+          SADE_ENVIRONMENT: ${{ inputs.environment }}
+          SADE_DEPLOYMENT_VERSION: ${{ inputs.deployment_version }}
+          SADE_CONFIG_REVISION: ${{ steps.deploy.outputs.config_revision || inputs.config_revision }}
+          SADE_PAYMENT_CONTAINER: ${{ steps.deploy.outputs.container || vars.SADE_PAYMENT_CONTAINER }}
+          SADE_PAYMENT_MAPPINGS_PORT: ${{ steps.deploy.outputs.mappings_port || vars.SADE_PAYMENT_MAPPINGS_PORT }}
+          SADE_PAYMENT_MAPPINGS_PATH: ${{ vars.SADE_PAYMENT_MAPPINGS_PATH }}
+          SADE_PAYMENT_RELEASE_IMAGE: ${{ inputs.release_image }}
+          SADE_PAYMENT_PROFILE: ${{ vars.SADE_PAYMENT_PROFILE }}
+          SADE_PAYMENT_TARGET_HOST: ${{ vars.SADE_PAYMENT_TARGET_HOST }}
+          SADE_PAYMENT_TARGET_PORT: ${{ vars.SADE_PAYMENT_TARGET_PORT }}
+          SADE_PAYMENT_NAMESPACE: ${{ vars.SADE_PAYMENT_NAMESPACE }}
+          SADE_PAYMENT_GATEWAY_EXPORT: ${{ vars.SADE_PAYMENT_GATEWAY_EXPORT }}
+        run: bash .github/scripts/sade_deploy_evidence.sh sade-release sade-evidence/sade-build-evidence.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sade-deploy-evidence
+          path: sade-evidence/sade-build-evidence.json
+          if-no-files-found: error
+          overwrite: true
+
+  rescan:
+    name: Verify the deployment evidence in SADE
+    needs: capture
+    runs-on: [self-hosted, sade-local]
+    timeout-minutes: 30
+    env:
+      SADE_URL: ${{ vars.SADE_URL }}
+      SADE_SOURCE_ID: ${{ vars.SADE_SOURCE_ID }}
+      SADE_CA_CERT: ${{ vars.SADE_CA_CERT }}
+      SADE_CI_BUILD_ID: ${{ needs.capture.outputs.build_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sade-deploy-evidence
+          path: sade-evidence
+      - name: Rescan the same commit after uploading the deployment evidence
+        shell: bash
+        run: bash .github/scripts/sade_scan.sh deployed
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sade-deploy-scan-${{ github.sha }}
+          path: sade-code-scan-results/
+          if-no-files-found: error
+          overwrite: true
