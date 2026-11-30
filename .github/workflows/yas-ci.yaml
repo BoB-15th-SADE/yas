@@ -3,6 +3,8 @@ name: YAS CI
 on:
   push:
     branches: [ "feat/ci" ]
+    paths-ignore:
+      - '.github/**'
 
 permissions:
   contents: read
