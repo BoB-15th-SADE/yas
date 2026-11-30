@@ -47,68 +47,84 @@ jobs:
 
   sade-code-scan:
     name: Scan code in SADE
+    needs: [backend, frontend]
     runs-on: [self-hosted, sade-local]
-    timeout-minutes: 30
+    timeout-minutes: 90
     if: github.event.deleted == false
+    env:
+      SADE_URL: ${{ vars.SADE_URL }}
+      SADE_SOURCE_ID: ${{ vars.SADE_SOURCE_ID }}
+      SADE_CA_CERT: ${{ vars.SADE_CA_CERT }}
     steps:
-      - name: Request and verify scan of the pushed commit
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: BoB-15th-SADE/sade-api
+          ref: 273f1b66bda7faf2d16c700b554504ea42f65c92
+          path: sade-tool
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: First scan for source manifest
+        shell: bash
+        run: bash .github/scripts/sade_scan.sh first
+      - name: Install payment reactor dependencies
+        shell: bash
+        run: ./payment/mvnw -B -f pom.xml -pl payment -am -DskipTests install
+      - name: Resolve the actual payment dependencies
+        shell: bash
+        run: ./payment/mvnw -B -f pom.xml -pl payment org.apache.maven.plugins:maven-dependency-plugin:3.7.1:tree -DoutputType=json -DoutputFile="$GITHUB_WORKSPACE/sade-evidence/dependencies.json"
+      - name: Build and install the pinned SADE javac plugin
+        shell: bash
+        run: |
+          mkdir -p sade-evidence/plugin-classes
+          javac -d sade-evidence/plugin-classes sade-tool/deploy/integrations/spring/compiler/Plugin.java
+          cp -R sade-tool/deploy/integrations/spring/compiler/META-INF sade-evidence/plugin-classes/
+          jar --create --file sade-evidence/sade-javac-plugin.jar -C sade-evidence/plugin-classes .
+          ./payment/mvnw -B -f pom.xml org.apache.maven.plugins:maven-install-plugin:3.1.4:install-file \
+            -Dfile="$GITHUB_WORKSPACE/sade-evidence/sade-javac-plugin.jar" \
+            -DgroupId=com.example.sade -DartifactId=sade-javac-plugin \
+            -Dversion=273f1b6 -Dpackaging=jar
+      - name: Prepare approved sources and resolved JARs
+        shell: bash
+        run: |
+          python .github/scripts/sade_ci_inputs.py \
+            --first-scan sade-evidence/first-code-evidence.json \
+            --dependency-tree sade-evidence/dependencies.json \
+            --output-dir sade-evidence
+      - name: Compile payment with SADE symbols
         shell: bash
         env:
-          SADE_URL: ${{ vars.SADE_URL }}
-          SADE_SOURCE_ID: ${{ vars.SADE_SOURCE_ID }}
-          SADE_CA_CERT: ${{ vars.SADE_CA_CERT }}
+          PYTHONPATH: ${{ github.workspace }}/sade-tool/libs/sade-common/src
         run: |
-          set -euo pipefail
-          : "${SADE_URL:?Set the SADE_URL variable}"
-          : "${SADE_SOURCE_ID:?Set the SADE_SOURCE_ID variable}"
-          base="${SADE_URL%/}"
-          request=(--fail-with-body --silent --show-error --max-time 30)
-          if [[ -n "${SADE_CA_CERT:-}" ]]; then request+=(--cacert "$SADE_CA_CERT"); fi
-          payload=$(jq -n --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" --arg commit "$GITHUB_SHA" '{repo: $repo, branch: $branch, commit: $commit}')
-          response=$(curl "${request[@]}" --json "$payload" "$base/api/v1/sources/code/$SADE_SOURCE_ID/scans")
-          job_id=$(jq -er '.job_id' <<< "$response")
-          scan_id=$(jq -er '.scan_id' <<< "$response")
-
-          status=
-          for ((attempt=0; attempt<240; attempt++)); do
-            job=$(curl "${request[@]}" "$base/api/v1/jobs/$job_id")
-            status=$(jq -er '.status' <<< "$job")
-            if [[ "$status" == done ]]; then break; fi
-            if [[ "$status" == failed || "$status" == superseded ]]; then
-              jq -r '.error // "Code scan failed"' <<< "$job" >&2
-              exit 1
-            fi
-            sleep 5
-          done
-          [[ "$status" == done ]] || { echo "Code scan timed out" >&2; exit 1; }
-
-          detail=$(curl "${request[@]}" "$base/api/v1/sources/code/scans/$scan_id")
-          jq -e --arg commit "$GITHUB_SHA" '.repo.commit == $commit and (.scan_status == "completed" or .scan_status == "partial")' <<< "$detail" >/dev/null
-          mkdir -p sade-code-scan-results
-          while IFS= read -r name; do
-            case "$name" in
-              code_inventory|code_flow|code_evidence) file="$name.json" ;;
-              openapi/*)
-                service="${name#openapi/}"
-                [[ "$service" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "Invalid artifact name" >&2; exit 1; }
-                file="OpenAPI/$service.json" ;;
-              *) echo "Unexpected artifact name: $name" >&2; exit 1 ;;
-            esac
-            mkdir -p "sade-code-scan-results/$(dirname "$file")"
-            curl "${request[@]}" --output "sade-code-scan-results/$file" "$base/api/v1/sources/code/scans/$scan_id/artifacts/$name"
-          done < <(jq -r '.artifacts[].name' <<< "$detail")
-          jq -e --arg commit "$GITHUB_SHA" '.repo.commit == $commit' sade-code-scan-results/code_inventory.json >/dev/null
-
-          mapped=
-          for ((attempt=0; attempt<60; attempt++)); do
-            inventories=$(curl "${request[@]}" "$base/api/v1/sources/code/inventories?limit=500")
-            mapped=$(jq -r --arg scan "$scan_id" '.items[] | select(.scan_id == $scan) | .mapped_run_id // empty' <<< "$inventories")
-            if [[ -n "$mapped" ]]; then break; fi
-            sleep 5
-          done
-          [[ -n "$mapped" ]] || { echo "Dashboard mapping timed out" >&2; exit 1; }
-          count=$(jq '.apis | length' sade-code-scan-results/code_inventory.json)
-          printf 'Scan %s: %s APIs, status %s, dashboard run %s\n' "$scan_id" "$count" "$(jq -r '.scan_status' <<< "$detail")" "$mapped" >> "$GITHUB_STEP_SUMMARY"
+          python sade-tool/deploy/integrations/spring/ci_scan.py policy \
+            --approval sade-evidence/approval.json \
+            --report sade-evidence/compiler-symbols.tsv \
+            --output sade-evidence/approved.tsv
+          ./payment/mvnw -B -f pom.xml -pl payment -Psade-ci clean compile \
+            -Dsade.plugin.version=273f1b6 \
+            -Dsade.source.root="$GITHUB_WORKSPACE/payment" \
+            -Dsade.approved.tsv="$GITHUB_WORKSPACE/sade-evidence/approved.tsv" \
+            -Dsade.report.out="$GITHUB_WORKSPACE/sade-evidence/compiler-symbols.tsv"
+          python sade-tool/deploy/integrations/spring/ci_scan.py package \
+            --approval sade-evidence/approval.json \
+            --report sade-evidence/compiler-symbols.tsv \
+            --resolved-gavs sade-evidence/resolved-gavs.json \
+            --output sade-evidence/sade-ci-input.json
+          python -c 'from pathlib import Path; p=Path("sade-evidence/sade-ci-input.json"); assert p.stat().st_size < 4*1024*1024, "SADE input exceeds the artifact reader limit"'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sade-code-evidence
+          path: sade-evidence/sade-ci-input.json
+          if-no-files-found: error
+      - name: Verify enriched scan of the pushed commit
+        shell: bash
+        run: bash .github/scripts/sade_scan.sh final
       - uses: actions/upload-artifact@v4
         with:
           name: sade-code-scan-${{ github.sha }}
