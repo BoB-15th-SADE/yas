@@ -67,9 +67,8 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+      - name: Check runner Python
+        run: python3.12 --version
       - name: First scan for source manifest
         shell: bash
         run: bash .github/scripts/sade_scan.sh first
@@ -93,7 +92,7 @@ jobs:
       - name: Prepare approved sources and resolved JARs
         shell: bash
         run: |
-          python .github/scripts/sade_ci_inputs.py \
+          python3.12 .github/scripts/sade_ci_inputs.py \
             --first-scan sade-evidence/first-code-evidence.json \
             --dependency-tree sade-evidence/dependencies.json \
             --output-dir sade-evidence
@@ -102,7 +101,7 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}/sade-tool/libs/sade-common/src
         run: |
-          python sade-tool/deploy/integrations/spring/ci_scan.py policy \
+          python3.12 sade-tool/deploy/integrations/spring/ci_scan.py policy \
             --approval sade-evidence/approval.json \
             --report sade-evidence/compiler-symbols.tsv \
             --output sade-evidence/approved.tsv
@@ -111,12 +110,12 @@ jobs:
             -Dsade.source.root="$GITHUB_WORKSPACE/payment" \
             -Dsade.approved.tsv="$GITHUB_WORKSPACE/sade-evidence/approved.tsv" \
             -Dsade.report.out="$GITHUB_WORKSPACE/sade-evidence/compiler-symbols.tsv")
-          python sade-tool/deploy/integrations/spring/ci_scan.py package \
+          python3.12 sade-tool/deploy/integrations/spring/ci_scan.py package \
             --approval sade-evidence/approval.json \
             --report sade-evidence/compiler-symbols.tsv \
             --resolved-gavs sade-evidence/resolved-gavs.json \
             --output sade-evidence/sade-ci-input.json
-          python -c 'from pathlib import Path; p=Path("sade-evidence/sade-ci-input.json"); assert p.stat().st_size < 4*1024*1024, "SADE input exceeds the artifact reader limit"'
+          python3.12 -c 'from pathlib import Path; p=Path("sade-evidence/sade-ci-input.json"); assert p.stat().st_size < 4*1024*1024, "SADE input exceeds the artifact reader limit"'
       - uses: actions/upload-artifact@v4
         with:
           name: sade-code-evidence
