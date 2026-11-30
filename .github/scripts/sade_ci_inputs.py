@@ -41,8 +41,8 @@ def main():
 
     first = json.loads(args.first_scan.read_text())["payload"]
     commit = os.environ["GITHUB_SHA"]
-    if first["build"]["commit"] != commit or first["build"]["module"] != MODULE:
-        raise ValueError("First scan does not match this commit and module")
+    if first["build"]["commit"] != commit or first["build"]["module"] != ".":
+        raise ValueError("First scan does not match this commit and repository")
     manifest = first["source_manifest_sha256"]
     if not re.fullmatch(r"[0-9a-f]{64}", manifest):
         raise ValueError("First scan has no valid source manifest")
@@ -85,7 +85,7 @@ def main():
     approval = {
         "repo": os.environ["GITHUB_REPOSITORY"],
         "branch": os.environ["GITHUB_REF_NAME"],
-        "scan_root": MODULE,
+        "scan_root": None,
         "build": {"repository_id": f"github.com/{os.environ['GITHUB_REPOSITORY'].lower()}",
                   "commit": commit, "module": MODULE,
                   "build_id": f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}",

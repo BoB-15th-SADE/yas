@@ -10,7 +10,7 @@ if [[ -n "${SADE_CA_CERT:-}" ]]; then request+=(--cacert "$SADE_CA_CERT"); fi
 
 if [[ "$phase" == first ]]; then
   payload=$(jq -n --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" \
-    --arg commit "$GITHUB_SHA" '{repo:$repo,branch:$branch,commit:$commit,scan_root:"payment"}')
+    --arg commit "$GITHUB_SHA" '{repo:$repo,branch:$branch,commit:$commit}')
 elif [[ "$phase" == final ]]; then
   payload=$(jq '{repo,branch,scan_root,build,commit:.build.commit}' sade-evidence/sade-ci-input.json)
 else
@@ -45,7 +45,7 @@ if [[ "$phase" == first ]]; then
   curl "${request[@]}" --output sade-evidence/first-code-evidence.json \
     "$base/api/v1/sources/code/scans/$scan_id/artifacts/code_evidence"
   jq -e --arg commit "$GITHUB_SHA" \
-    '.payload.build.commit == $commit and .payload.build.module == "payment" and (.payload.source_manifest_sha256 | test("^[a-f0-9]{64}$"))' \
+    '.payload.build.commit == $commit and .payload.build.module == "." and (.payload.source_manifest_sha256 | test("^[a-f0-9]{64}$"))' \
     sade-evidence/first-code-evidence.json >/dev/null
   echo "First SADE scan: $scan_id" >> "$GITHUB_STEP_SUMMARY"
   exit 0
