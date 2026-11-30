@@ -75,7 +75,7 @@ jobs:
         run: bash .github/scripts/sade_scan.sh first
       - name: Install payment reactor dependencies
         shell: bash
-        run: ./payment/mvnw -B -f pom.xml -pl payment -am -DskipTests install
+        run: ./payment/mvnw -B -f pom.xml -pl payment -am org.codehaus.mojo:flatten-maven-plugin:1.6.0:flatten -DflattenMode=resolveCiFriendlies -DupdatePomFile=true -DskipTests install
       - name: Resolve the actual payment dependencies
         shell: bash
         run: ./payment/mvnw -B -f pom.xml -pl payment org.apache.maven.plugins:maven-dependency-plugin:3.7.1:tree -DoutputType=json -DoutputFile="$GITHUB_WORKSPACE/sade-evidence/dependencies.json"
