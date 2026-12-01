@@ -9,9 +9,13 @@ on:
       fingerprint:
         required: true
         type: string
+    secrets:
+      SADE_MAVEN_TOKEN:
+        required: false
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
   build:
@@ -62,9 +66,15 @@ jobs:
           distribution: temurin
           java-version: ${{ steps.project.outputs.java }}
           cache: maven
+          server-id: sade-packages
+          server-username: SADE_MAVEN_USERNAME
+          server-password: SADE_MAVEN_TOKEN
       - name: Collect Maven build and compiler evidence
         id: build
         uses: ./sade-tool/.github/actions/code-evidence
+        env:
+          SADE_MAVEN_USERNAME: ${{ vars.SADE_MAVEN_USERNAME || github.actor }}
+          SADE_MAVEN_TOKEN: ${{ secrets.SADE_MAVEN_TOKEN || github.token }}
         with:
           maven-module: ${{ inputs.module }}
           maven-flatten: 'true'

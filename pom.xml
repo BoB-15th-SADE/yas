@@ -419,6 +419,12 @@
     <profiles>
         <profile>
             <id>sade-ci</id>
+            <repositories>
+                <repository>
+                    <id>sade-packages</id>
+                    <url>https://maven.pkg.github.com/bob-15th-sade/sade-api</url>
+                </repository>
+            </repositories>
             <build>
                 <plugins>
                     <plugin>
@@ -430,9 +436,9 @@
                             </compilerArgs>
                             <annotationProcessorPaths combine.children="append">
                                 <path>
-                                    <groupId>com.example.sade</groupId>
+                                    <groupId>io.github.bob15thsade</groupId>
                                     <artifactId>sade-javac-plugin</artifactId>
-                                    <version>${sade.plugin.version}</version>
+                                    <version>1.0.0</version>
                                 </path>
                             </annotationProcessorPaths>
                         </configuration>

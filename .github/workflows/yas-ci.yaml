@@ -67,11 +67,14 @@ jobs:
     if: needs.plan.outputs.build != '[]'
     permissions:
       contents: read
+      packages: read
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.build) }}
     uses: ./.github/workflows/sade-module-build.yaml
+    secrets:
+      SADE_MAVEN_TOKEN: ${{ secrets.SADE_MAVEN_TOKEN }}
     with:
       module: ${{ matrix.module }}
       fingerprint: ${{ matrix.fingerprint }}
