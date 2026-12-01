@@ -59,12 +59,20 @@ jobs:
       SADE_URL: ${{ vars.SADE_URL }}
       SADE_SOURCE_ID: ${{ vars.SADE_SOURCE_ID }}
       SADE_CA_CERT: ${{ vars.SADE_CA_CERT }}
+      SADE_CI_TOOL_REF: ${{ vars.SADE_CI_TOOL_REF }}
     steps:
       - uses: actions/checkout@v4
+      - name: Validate SADE tooling revision
+        shell: bash
+        run: |
+          if [[ ! "$SADE_CI_TOOL_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Set the SADE_CI_TOOL_REF repository variable to the full SHA of the SADE tooling commit" >&2
+            exit 1
+          fi
       - uses: actions/checkout@v4
         with:
           repository: BoB-15th-SADE/sade-api
-          ref: 273f1b66bda7faf2d16c700b554504ea42f65c92
+          ref: ${{ env.SADE_CI_TOOL_REF }}
           path: sade-tool
       - uses: actions/setup-java@v5
         with:
@@ -79,15 +87,14 @@ jobs:
         with:
           version: '0.12.6'
           enable-cache: false
-      - name: First scan for source manifest
-        shell: bash
-        run: bash .github/scripts/sade_scan.sh first
       - name: Install payment reactor dependencies
         shell: bash
         run: (cd payment && sh mvnw -B -f ../pom.xml -pl payment -am org.codehaus.mojo:flatten-maven-plugin:1.6.0:flatten -DflattenMode=resolveCiFriendlies -DupdatePomFile=true -DskipTests install)
       - name: Resolve the actual payment dependencies
         shell: bash
-        run: (cd payment && sh mvnw -B -f ../pom.xml -pl payment org.apache.maven.plugins:maven-dependency-plugin:3.7.1:tree -DoutputType=json -DoutputFile="$GITHUB_WORKSPACE/sade-evidence/dependencies.json")
+        run: |
+          mkdir -p sade-evidence
+          (cd payment && sh mvnw -B -f ../pom.xml -pl payment org.apache.maven.plugins:maven-dependency-plugin:3.7.1:tree -DoutputType=json -DoutputFile="$GITHUB_WORKSPACE/sade-evidence/dependencies.json")
       - name: Build and install the pinned SADE javac plugin
         shell: bash
         run: |
@@ -98,12 +105,11 @@ jobs:
           (cd payment && sh mvnw -B -f ../pom.xml org.apache.maven.plugins:maven-install-plugin:3.1.4:install-file \
             -Dfile="$GITHUB_WORKSPACE/sade-evidence/sade-javac-plugin.jar" \
             -DgroupId=com.example.sade -DartifactId=sade-javac-plugin \
-            -Dversion=273f1b6 -Dpackaging=jar)
+            -Dversion="$SADE_CI_TOOL_REF" -Dpackaging=jar)
       - name: Prepare approved sources and resolved JARs
         shell: bash
         run: |
           python3.12 .github/scripts/sade_ci_inputs.py \
-            --first-scan sade-evidence/first-code-evidence.json \
             --dependency-tree sade-evidence/dependencies.json \
             --output-dir sade-evidence
       - name: Package payment with SADE symbols
@@ -117,7 +123,7 @@ jobs:
             --output sade-evidence/approved.tsv
           (cd payment && sh mvnw -B -f ../pom.xml -pl payment -Psade-ci clean package \
             -Dmaven.test.skip=true \
-            -Dsade.plugin.version=273f1b6 \
+            -Dsade.plugin.version="$SADE_CI_TOOL_REF" \
             -Dsade.source.root="$GITHUB_WORKSPACE/payment" \
             -Dsade.approved.tsv="$GITHUB_WORKSPACE/sade-evidence/approved.tsv" \
             -Dsade.report.out="$GITHUB_WORKSPACE/sade-evidence/compiler-symbols.tsv")

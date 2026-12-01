@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-phase=${1:?Use first, final or deployed}
+phase=${1:?Use final or deployed}
 : "${SADE_URL:?Set the SADE_URL variable}"
 : "${SADE_SOURCE_ID:?Set the SADE_SOURCE_ID variable}"
 base=${SADE_URL%/}
@@ -26,10 +26,7 @@ sade_request() (
   fi
 )
 
-if [[ "$phase" == first ]]; then
-  payload=$(jq -n --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" \
-    --arg commit "$GITHUB_SHA" '{repo:$repo,branch:$branch,commit:$commit}')
-elif [[ "$phase" == final ]]; then
+if [[ "$phase" == final ]]; then
   build_id=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
   payload=$(jq '{repo,branch,scan_root,build,commit:.build.commit}' sade-evidence/sade-ci-input.json)
 elif [[ "$phase" == deployed ]]; then
@@ -68,16 +65,6 @@ jq -e --arg commit "$GITHUB_SHA" \
   '.repo.commit == $commit and (.scan_status == "completed" or .scan_status == "partial")' \
   <<< "$detail" >/dev/null
 
-if [[ "$phase" == first ]]; then
-  mkdir -p sade-evidence
-  sade_request "/api/v1/sources/code/scans/$scan_id/artifacts/code_evidence" > sade-evidence/first-code-evidence.json
-  jq -e --arg commit "$GITHUB_SHA" \
-    '.payload.build.commit == $commit and .payload.build.module == "." and (.payload.source_manifest_sha256 | test("^[a-f0-9]{64}$"))' \
-    sade-evidence/first-code-evidence.json >/dev/null
-  echo "First SADE scan: $scan_id" >> "$GITHUB_STEP_SUMMARY"
-  exit 0
-fi
-
 mkdir -p sade-code-scan-results
 while IFS= read -r name; do
   case "$name" in
@@ -97,9 +84,13 @@ jq -e --arg commit "$GITHUB_SHA" '.repo.commit == $commit' \
 jq -e --arg build "$build_id" \
   --slurpfile report sade-evidence/sade-build-evidence.json \
   '.payload.build.build_id == $build and .payload.build.module == "payment"
-    and .payload.build.artifact_sha256 == $report[0].build.sha256
-    and (.payload.ci_enrichment.compiler.status == "accepted" or .payload.ci_enrichment.compiler.status == "partial")' \
+    and .payload.build.artifact_sha256 == $report[0].build.sha256' \
   sade-code-scan-results/code_evidence.json >/dev/null
+compiler=$(jq -r '.payload.ci_enrichment.compiler.status' sade-code-scan-results/code_evidence.json)
+if [[ "$compiler" != accepted && ( "$phase" != deployed || "$compiler" != partial ) ]]; then
+  jq -c '.payload.ci_enrichment.compiler | {status, reasons}' sade-code-scan-results/code_evidence.json >&2
+  exit 1
+fi
 jq -e --arg phase "$phase" --slurpfile report sade-evidence/sade-build-evidence.json '
   any(.build_evidence[]?; .service == "payment" and .revision_match == "match"
     and .build == $report[0].build and .dependencies == $report[0].dependencies
@@ -117,6 +108,5 @@ for ((attempt=0; attempt<60; attempt++)); do
 done
 [[ -n "$mapped" ]] || { echo "Dashboard mapping timed out" >&2; exit 1; }
 count=$(jq '.apis | length' sade-code-scan-results/code_inventory.json)
-compiler=$(jq -r '.payload.ci_enrichment.compiler.status' sade-code-scan-results/code_evidence.json)
 printf 'SADE scan %s: %s APIs, compiler %s, dashboard run %s\n' \
   "$scan_id" "$count" "$compiler" "$mapped" >> "$GITHUB_STEP_SUMMARY"

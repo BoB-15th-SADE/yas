@@ -34,19 +34,11 @@ def selected_gavs(tree):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--first-scan", type=Path, required=True)
     parser.add_argument("--dependency-tree", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
 
-    first = json.loads(args.first_scan.read_text())["payload"]
     commit = os.environ["GITHUB_SHA"]
-    if first["build"]["commit"] != commit or first["build"]["module"] != ".":
-        raise ValueError("First scan does not match this commit and repository")
-    manifest = first["source_manifest_sha256"]
-    if not re.fullmatch(r"[0-9a-f]{64}", manifest):
-        raise ValueError("First scan has no valid source manifest")
-
     gavs = selected_gavs(json.loads(args.dependency_tree.read_text()))
     versions = [version for group, artifact, version in gavs if (group, artifact) == LIBRARY]
     if len(versions) != 1:
@@ -90,7 +82,7 @@ def main():
                   "commit": commit, "module": MODULE,
                   "build_id": f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}",
                   "artifact_sha256": None},
-        "source_manifest_sha256": manifest,
+        "source_manifest_scope": "module-jvm-main-v1",
         "approved_sources": approved,
         "approved_dependencies": {coordinate: {
             "binary": {"path": str(binary.resolve()), "sha256": sha256(binary)},
