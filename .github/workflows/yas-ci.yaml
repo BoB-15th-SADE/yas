@@ -100,6 +100,8 @@ jobs:
           path: sade-evidence
       - name: Verify the indexed scan of the pushed commit
         shell: bash
+        env:
+          SADE_CODE_SCAN_API_TOKEN: ${{ secrets.SADE_CODE_SCAN_API_TOKEN }}
         run: bash .github/scripts/sade_scan.sh indexed
       - uses: actions/upload-artifact@v4
         with:
@@ -143,6 +145,8 @@ jobs:
       contents: read
       actions: read
     uses: ./.github/workflows/sade-deploy-evidence.yaml
+    secrets:
+      SADE_CODE_SCAN_API_TOKEN: ${{ secrets.SADE_CODE_SCAN_API_TOKEN }}
     with:
       ci_run_id: ${{ format('{0}', github.run_id) }}
       module: payment

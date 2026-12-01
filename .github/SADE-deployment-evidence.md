@@ -32,6 +32,6 @@ Configure these as `prod` environment variables where needed:
 
 Existing `SADE_PAYMENT_*` environment settings for collection are accepted by the workflow.
 
-`SADE_URL`, `SADE_SOURCE_ID` and optional `SADE_CA_CERT` configure the rescan runner as in YAS CI. The running SADE worker must support the deployment report metadata and CI build comparison.
+`SADE_URL`, `SADE_SOURCE_ID` and optional `SADE_CA_CERT` configure the rescan runner as in YAS CI. When CodeScan authentication is enabled, save the SADE server's `SADE_CODE_SCAN_API_TOKEN` as a YAS Actions repository secret under **Settings → Secrets and variables → Actions → Secrets**. The production caller passes that named secret to the reusable workflow so the rescan step can authenticate over HTTPS. The running SADE worker must support the deployment report metadata and CI build comparison.
 
 For capture only, run `sade-deploy-evidence.yaml` from the deployed YAS commit with the successful CI run ID, environment, deployment version, and applied configuration revision. Select the Maven module when that CI run produced more than one release. GitHub requires the workflow on the default branch to enable manual dispatch.

@@ -5,7 +5,15 @@ phase=${1:?Use indexed, final or deployed}
 : "${SADE_URL:?Set the SADE_URL variable}"
 : "${SADE_SOURCE_ID:?Set the SADE_SOURCE_ID variable}"
 base=${SADE_URL%/}
-request=(--fail-with-body --silent --show-error --max-time 30)
+request=(--disable --fail-with-body --silent --show-error --max-time 30)
+api_token=${SADE_CODE_SCAN_API_TOKEN:-}
+if [[ -n "$api_token" ]]; then
+  if [[ "$base" != https://* || ! "$api_token" =~ ^[A-Za-z0-9_-]{32,128}$ ]]; then
+    echo 'CodeScan authentication requires an HTTPS SADE_URL and a valid SADE_CODE_SCAN_API_TOKEN secret' >&2
+    exit 1
+  fi
+  request+=(--header @- --proto '=https')
+fi
 if [[ -n "${SADE_CA_CERT:-}" ]]; then request+=(--cacert "$SADE_CA_CERT"); fi
 
 sade_request() (
@@ -13,7 +21,9 @@ sade_request() (
   shift
   body=$(mktemp)
   trap 'rm -f -- "$body"' EXIT
-  if http_status=$(curl "${request[@]}" --output "$body" --write-out '%{http_code}' "$@" "$base$path"); then
+  if http_status=$(curl "${request[@]}" --output "$body" --write-out '%{http_code}' "$@" "$base$path" < <(
+    if [[ -n "$api_token" ]]; then printf 'Authorization: Bearer %s\n' "$api_token"; fi
+  )); then
     cat "$body"
   else
     curl_exit=$?

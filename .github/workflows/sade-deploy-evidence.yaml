@@ -24,6 +24,9 @@ on:
         required: true
         type: string
   workflow_call:
+    secrets:
+      SADE_CODE_SCAN_API_TOKEN:
+        required: false
     inputs:
       ci_run_id:
         required: true
@@ -226,6 +229,8 @@ jobs:
           path: sade-evidence
       - name: Rescan the same commit after uploading the deployment evidence
         shell: bash
+        env:
+          SADE_CODE_SCAN_API_TOKEN: ${{ secrets.SADE_CODE_SCAN_API_TOKEN }}
         run: bash .github/scripts/sade_scan.sh deployed
       - uses: actions/upload-artifact@v4
         with:
