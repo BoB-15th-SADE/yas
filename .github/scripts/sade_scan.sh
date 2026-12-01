@@ -8,6 +8,24 @@ base=${SADE_URL%/}
 request=(--fail-with-body --silent --show-error --max-time 30)
 if [[ -n "${SADE_CA_CERT:-}" ]]; then request+=(--cacert "$SADE_CA_CERT"); fi
 
+sade_request() (
+  path=$1
+  shift
+  body=$(mktemp)
+  trap 'rm -f -- "$body"' EXIT
+  if http_status=$(curl "${request[@]}" --output "$body" --write-out '%{http_code}' "$@" "$base$path"); then
+    cat "$body"
+  else
+    curl_exit=$?
+    printf 'SADE request %s failed (HTTP %s, curl exit %s)\n' "$path" "$http_status" "$curl_exit" >&2
+    if [[ -s "$body" ]]; then
+      head -c 4096 "$body" | sed 's/^/SADE response: /' >&2
+      printf '\n' >&2
+    fi
+    return "$curl_exit"
+  fi
+)
+
 if [[ "$phase" == first ]]; then
   payload=$(jq -n --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" \
     --arg commit "$GITHUB_SHA" '{repo:$repo,branch:$branch,commit:$commit}')
@@ -29,13 +47,12 @@ else
   exit 1
 fi
 
-response=$(curl "${request[@]}" --json "$payload" \
-  "$base/api/v1/sources/code/$SADE_SOURCE_ID/scans")
+response=$(sade_request "/api/v1/sources/code/$SADE_SOURCE_ID/scans" --json "$payload")
 job_id=$(jq -er '.job_id' <<< "$response")
 scan_id=$(jq -er '.scan_id' <<< "$response")
 status=
 for ((attempt=0; attempt<240; attempt++)); do
-  job=$(curl "${request[@]}" "$base/api/v1/jobs/$job_id")
+  job=$(sade_request "/api/v1/jobs/$job_id")
   status=$(jq -er '.status' <<< "$job")
   if [[ "$status" == done ]]; then break; fi
   if [[ "$status" == failed || "$status" == superseded ]]; then
@@ -46,15 +63,14 @@ for ((attempt=0; attempt<240; attempt++)); do
 done
 [[ "$status" == done ]] || { echo "Code scan timed out" >&2; exit 1; }
 
-detail=$(curl "${request[@]}" "$base/api/v1/sources/code/scans/$scan_id")
+detail=$(sade_request "/api/v1/sources/code/scans/$scan_id")
 jq -e --arg commit "$GITHUB_SHA" \
   '.repo.commit == $commit and (.scan_status == "completed" or .scan_status == "partial")' \
   <<< "$detail" >/dev/null
 
 if [[ "$phase" == first ]]; then
   mkdir -p sade-evidence
-  curl "${request[@]}" --output sade-evidence/first-code-evidence.json \
-    "$base/api/v1/sources/code/scans/$scan_id/artifacts/code_evidence"
+  sade_request "/api/v1/sources/code/scans/$scan_id/artifacts/code_evidence" > sade-evidence/first-code-evidence.json
   jq -e --arg commit "$GITHUB_SHA" \
     '.payload.build.commit == $commit and .payload.build.module == "." and (.payload.source_manifest_sha256 | test("^[a-f0-9]{64}$"))' \
     sade-evidence/first-code-evidence.json >/dev/null
@@ -73,8 +89,7 @@ while IFS= read -r name; do
     *) echo "Unexpected artifact name: $name" >&2; exit 1 ;;
   esac
   mkdir -p "sade-code-scan-results/$(dirname "$file")"
-  curl "${request[@]}" --output "sade-code-scan-results/$file" \
-    "$base/api/v1/sources/code/scans/$scan_id/artifacts/$name"
+  sade_request "/api/v1/sources/code/scans/$scan_id/artifacts/$name" > "sade-code-scan-results/$file"
 done < <(jq -r '.artifacts[].name' <<< "$detail")
 
 jq -e --arg commit "$GITHUB_SHA" '.repo.commit == $commit' \
@@ -95,7 +110,7 @@ jq -e --arg phase "$phase" --slurpfile report sade-evidence/sade-build-evidence.
 
 mapped=
 for ((attempt=0; attempt<60; attempt++)); do
-  inventories=$(curl "${request[@]}" "$base/api/v1/sources/code/inventories?limit=500")
+  inventories=$(sade_request '/api/v1/sources/code/inventories?limit=500')
   mapped=$(jq -r --arg scan "$scan_id" '.items[] | select(.scan_id == $scan) | .mapped_run_id // empty' <<< "$inventories")
   if [[ -n "$mapped" ]]; then break; fi
   sleep 5
