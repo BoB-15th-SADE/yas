@@ -1,5 +1,5 @@
 # Check that the published YAS images the PoC environment runs contain the same code as this branch.
-# For each service: take /app.jar out of the pinned image, build the same service from this branch, and compare
+# For each service: take the launch JAR out of the pinned image, build the same service from this branch, and compare
 # their classes, resources and libraries (.github/scripts/compare_jars.py). Run by hand (Actions -> Run workflow).
 # order and payment are compared too: they should differ only where this branch fixed them.
 name: verify-upstream-images
@@ -40,17 +40,20 @@ jobs:
           cache: maven
       - name: Build ${{ matrix.service }} from this branch
         run: mvn -B -ntp clean package -DskipTests -pl ${{ matrix.service }} -am
-      - name: Take /app.jar out of the published image
+      - name: Take the launch JAR out of the published image
+        env:
+          SADE_CONTAINER_JAR_PATH: ${{ vars.SADE_CONTAINER_JAR_PATH }}
         run: |
           docker pull "${{ matrix.image }}"
           id=$(docker create "${{ matrix.image }}")
-          docker cp "$id:/app.jar" image.jar
-          docker rm "$id" >/dev/null
+          trap 'docker rm "$id" >/dev/null' EXIT
+          jar=$(docker inspect --type container -- "$id" | python3 .github/scripts/sade_container.py jar)
+          docker cp "$id:$jar" image.jar
           ls -la image.jar ${{ matrix.service }}/target/*.jar
       - name: Compare
         run: |
           built=$(ls ${{ matrix.service }}/target/*.jar | grep -v -- '-plain.jar' | head -1)
-          python3 .github/scripts/compare_jars.py "${{ matrix.service }}" image.jar "$built" "report-${{ matrix.service }}.json"
+          python3 -B .github/scripts/compare_jars.py "${{ matrix.service }}" image.jar "$built" "report-${{ matrix.service }}.json"
       - uses: actions/upload-artifact@v4
         with:
           name: report-${{ matrix.service }}

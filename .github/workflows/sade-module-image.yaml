@@ -145,7 +145,7 @@ jobs:
             > image-manifest/image.json
           jq -n --arg commit "$GITHUB_SHA" --arg image "$image" --arg jar "$JAR_DIGEST" \
             --arg build "$GITHUB_RUN_ID-$BUILD_ATTEMPT" \
-            '{commit:$commit,build_id:$build,image:$image,jar_sha256:$jar}' > payment-release.json
+            '{commit:$commit,build_id:$build,image:$image,jar_sha256:$jar}' > "${SADE_MODULE}-release.json"
           printf 'Released %s image `%s`\n' "$SADE_MODULE" "$image" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
@@ -157,5 +157,5 @@ jobs:
         if: inputs.module == 'payment' && !inputs.branch_tags
         with:
           name: yas-payment-image-${{ github.run_attempt }}
-          path: payment-release.json
+          path: ${{ inputs.module }}-release.json
           if-no-files-found: error

@@ -4,21 +4,26 @@ Usage: python3 compare_jars.py <service> <image.jar> <built.jar> <report.json>
 
 What is compared (build time and machine details are ignored, code and content are not):
 - BOOT-INF/classes/**      every class and resource (properties, SQL, templates) of the service itself
-- BOOT-INF/lib/*.jar       third-party jars by name and SHA-256; our own modules (common-library, payment-paypal)
-                           are opened and compared class by class, because they are rebuilt with new timestamps
+- BOOT-INF/lib/*.jar       third-party jars by name and SHA-256; Maven reactor modules are opened and compared
+                           class by class, because they are rebuilt with new timestamps
 - class files that differ in bytes are compared again with `javap -c -p` (the code itself), so a pure compiler
   metadata difference is reported apart from a real code difference
 Ignored: META-INF/MANIFEST.MF and META-INF/maven/** (build JDK / tool versions), zip timestamps.
 """
 import hashlib
+import io
 import json
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-OWN_MODULES = ('common-library', 'payment-paypal')
+from sade_build_index import coordinates
+from sade_ci_inputs import NS, ROOT, module_path
+
+
 IGNORED = ('META-INF/MANIFEST.MF',)
 
 
@@ -69,30 +74,40 @@ def compare_maps(a, b, prefix=''):
     return res
 
 
-def nested(data):
-    with tempfile.NamedTemporaryFile(suffix='.jar', delete=False) as f:
-        f.write(data)
-        path = f.name
+def reactor_markers():
+    modules = ET.parse(ROOT / 'pom.xml').findall('m:modules/m:module', NS)
+    markers = set()
+    for entry in modules:
+        group, artifact = coordinates(ET.parse(module_path(entry.text.strip()) / 'pom.xml'))
+        markers.add(f'META-INF/maven/{group}/{artifact}/pom.properties')
+    return markers
+
+
+def is_reactor_jar(data, markers):
     try:
-        return entries(path)
-    finally:
-        Path(path).unlink()
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            return not markers.isdisjoint(archive.namelist())
+    except zipfile.BadZipFile:
+        return False
 
 
 def main(service, image_jar, built_jar, report_path):
     a, b = entries(image_jar), entries(built_jar)
-    own = lambda n: n.startswith('BOOT-INF/lib/') and Path(n).name.startswith(OWN_MODULES)
+    markers = reactor_markers()
+    own = {name for archive in (a, b) for name, data in archive.items()
+           if name.startswith('BOOT-INF/lib/') and name.endswith('.jar') and is_reactor_jar(data, markers)}
     classes_a = {n: d for n, d in a.items() if not n.startswith('BOOT-INF/lib/')}
     classes_b = {n: d for n, d in b.items() if not n.startswith('BOOT-INF/lib/')}
     result = {'service': service, 'app': compare_maps(classes_a, classes_b)}
-    libs_a = {n: d for n, d in a.items() if n.startswith('BOOT-INF/lib/') and not own(n)}
-    libs_b = {n: d for n, d in b.items() if n.startswith('BOOT-INF/lib/') and not own(n)}
+    libs_a = {n: d for n, d in a.items() if n.startswith('BOOT-INF/lib/') and n not in own}
+    libs_b = {n: d for n, d in b.items() if n.startswith('BOOT-INF/lib/') and n not in own}
     result['libs'] = compare_maps({n: sha(d).encode() for n, d in libs_a.items()},
                                   {n: sha(d).encode() for n, d in libs_b.items()})
     result['own_modules'] = {}
-    for n in sorted({n for n in a if own(n)} | {n for n in b if own(n)}):
+    for n in sorted(own):
         if n in a and n in b:
-            result['own_modules'][Path(n).name] = compare_maps(nested(a[n]), nested(b[n]), Path(n).name + '!/')
+            result['own_modules'][Path(n).name] = compare_maps(entries(io.BytesIO(a[n])), entries(io.BytesIO(b[n])),
+                                                               Path(n).name + '!/')
         else:
             result['own_modules'][Path(n).name] = {'missing_in': 'build' if n in a else 'image'}
     diffs = (result['app']['different'] + result['app']['only_in_image'] + result['app']['only_in_build']

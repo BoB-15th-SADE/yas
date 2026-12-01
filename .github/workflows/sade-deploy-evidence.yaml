@@ -43,6 +43,9 @@ on:
       release_image:
         required: false
         type: string
+      deployment_host:
+        required: false
+        type: string
       release_attempt:
         required: false
         type: string
@@ -58,7 +61,7 @@ jobs:
     environment: ${{ inputs.environment }}
     runs-on:
       - self-hosted
-      - ${{ vars.SADE_DEPLOY_RUNNER || vars.SADE_PAYMENT_DEPLOY_RUNNER || (inputs.release_image != '' && 'sade-pc3') || 'sade-local' }}
+      - ${{ vars.SADE_DEPLOY_RUNNER || vars.SADE_PAYMENT_DEPLOY_RUNNER || (inputs.release_image != '' && format('sade-{0}', inputs.deployment_host)) || 'sade-local' }}
     timeout-minutes: 30
     concurrency:
       group: yas-sade-deploy-${{ inputs.environment }}
@@ -120,8 +123,8 @@ jobs:
               core.setFailed('Use the verified YAS CI release for the exact feat/ci commit being deployed');
               return;
             }
-            const module = deploying ? 'payment' : process.env.RELEASE_MODULE;
-            if (module && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(module)) {
+            const module = process.env.RELEASE_MODULE;
+            if ((deploying || module) && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(module || '')) {
               core.setFailed('Expected a Maven module name');
               return;
             }
@@ -140,6 +143,7 @@ jobs:
               return;
             }
             core.setOutput('release', releases[0].name);
+            core.setOutput('module', releases[0].module);
             core.setOutput('build_id', `${runId}-${releases[0].attempt}`);
       - uses: actions/download-artifact@v4
         with:
@@ -152,27 +156,30 @@ jobs:
         shell: bash
         env:
           SADE_CI_BUILD_ID: ${{ steps.ci.outputs.build_id }}
+          SADE_RELEASE_MODULE: ${{ steps.ci.outputs.module }}
         run: |
-          module=$(jq -er --arg commit "$GITHUB_SHA" --arg id "$SADE_CI_BUILD_ID" '
-            select(.build.commit == $commit and .build.build_id == $id)
-            | .build.module | strings | select(length > 0)
+          module=$(jq -er --arg commit "$GITHUB_SHA" --arg id "$SADE_CI_BUILD_ID" --arg module "$SADE_RELEASE_MODULE" '
+            select(.build.commit == $commit and .build.build_id == $id and .build.module == $module)
+            | .build.module
           ' sade-release/sade-ci-input.json)
           service=$(jq -er '.service | select(test("^[A-Za-z0-9][A-Za-z0-9._-]*$"))' sade-release/sade-build-evidence.json)
           jar=sade-release/service.jar
           if [[ ! -f "$jar" ]]; then jar="sade-release/$service.jar"; fi
           test -f "$jar"
           printf 'module=%s\njar=%s\n' "$module" "$jar" >> "$GITHUB_OUTPUT"
-      - name: Deploy the approved payment image on PC3
+      - name: Deploy the approved service image
         if: inputs.release_image != ''
         id: deploy
         shell: bash
         env:
-          SADE_PAYMENT_RELEASE_IMAGE: ${{ inputs.release_image }}
-          SADE_PAYMENT_OPS_DIR: ${{ vars.SADE_PAYMENT_OPS_DIR }}
+          SADE_RELEASE_IMAGE: ${{ inputs.release_image }}
+          SADE_DEPLOY_SERVICE: ${{ steps.build.outputs.module }}
+          SADE_DEPLOY_HOST: ${{ inputs.deployment_host }}
+          SADE_DEPLOY_OPS_DIR: ${{ vars.SADE_DEPLOY_OPS_DIR || vars.SADE_PAYMENT_OPS_DIR }}
           SADE_ENVIRONMENT: ${{ inputs.environment }}
           SADE_CONTAINER_JAR_PATH: ${{ vars.SADE_CONTAINER_JAR_PATH }}
           RELEASE_JAR: ${{ steps.build.outputs.jar }}
-        run: bash .github/scripts/deploy_payment.sh "$RELEASE_JAR"
+        run: bash .github/scripts/deploy_service.sh "$RELEASE_JAR"
       - name: Collect evidence from the running service container
         uses: ./sade-tool/.github/actions/deploy-evidence
         with:
