@@ -68,11 +68,31 @@ jobs:
       module: ${{ steps.build.outputs.module }}
     steps:
       - uses: actions/checkout@v4
+      - name: Validate the SADE tooling revision
+        shell: bash
+        env:
+          SADE_CI_TOOL_REF: ${{ vars.SADE_CI_TOOL_REF }}
+        run: |
+          if [[ ! "$SADE_CI_TOOL_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'Set SADE_CI_TOOL_REF to the full SHA of the SADE tooling commit' >&2
+            exit 1
+          fi
       - uses: actions/checkout@v4
         with:
           repository: BoB-15th-SADE/sade-api
-          ref: 28174dd98e5ddcbd86df2908bd44ddcff4398baa
+          ref: ${{ vars.SADE_CI_TOOL_REF }}
           path: sade-tool
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /pyproject.toml
+            /uv.lock
+            /.github/actions/deploy-evidence/
+            /deploy/integrations/spring/
+            /apps/code-worker/
+            /apps/backend/pyproject.toml
+            /apps/analysis-worker/pyproject.toml
+            /libs/sade-common/
       - name: Verify the release comes from this commit
         id: ci
         uses: actions/github-script@v7
@@ -142,12 +162,6 @@ jobs:
           if [[ ! -f "$jar" ]]; then jar="sade-release/$service.jar"; fi
           test -f "$jar"
           printf 'module=%s\njar=%s\n' "$module" "$jar" >> "$GITHUB_OUTPUT"
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
-        env:
-          RUNNER_TOOL_CACHE: ${{ runner.temp }}/sade-uv-tool-cache
-        with:
-          version: '0.12.6'
-          enable-cache: false
       - name: Deploy the approved payment image on PC3
         if: inputs.release_image != ''
         id: deploy
@@ -160,24 +174,25 @@ jobs:
           RELEASE_JAR: ${{ steps.build.outputs.jar }}
         run: bash .github/scripts/deploy_payment.sh "$RELEASE_JAR"
       - name: Collect evidence from the running service container
-        shell: bash
-        env:
-          SADE_CI_BUILD_ID: ${{ steps.ci.outputs.build_id }}
-          SADE_ENVIRONMENT: ${{ inputs.environment }}
-          SADE_DEPLOYMENT_VERSION: ${{ inputs.deployment_version }}
-          SADE_CONFIG_REVISION: ${{ steps.deploy.outputs.config_revision || inputs.config_revision }}
-          SADE_CONTAINER: ${{ steps.deploy.outputs.container || vars.SADE_CONTAINER || vars.SADE_PAYMENT_CONTAINER }}
-          SADE_CONTAINER_JAR_PATH: ${{ vars.SADE_CONTAINER_JAR_PATH }}
-          SADE_MAPPINGS_PORT: ${{ vars.SADE_MAPPINGS_PORT || vars.SADE_PAYMENT_MAPPINGS_PORT }}
-          SADE_MAPPINGS_PATH: ${{ vars.SADE_MAPPINGS_PATH || vars.SADE_PAYMENT_MAPPINGS_PATH }}
-          SADE_CONTEXT_PATH: ${{ vars.SADE_CONTEXT_PATH }}
-          SADE_RELEASE_IMAGE: ${{ inputs.release_image }}
-          SADE_PROFILE: ${{ vars.SADE_PROFILE || vars.SADE_PAYMENT_PROFILE }}
-          SADE_TARGET_HOST: ${{ vars.SADE_TARGET_HOST || vars.SADE_PAYMENT_TARGET_HOST }}
-          SADE_TARGET_PORT: ${{ vars.SADE_TARGET_PORT || vars.SADE_PAYMENT_TARGET_PORT }}
-          SADE_NAMESPACE: ${{ vars.SADE_NAMESPACE || vars.SADE_PAYMENT_NAMESPACE }}
-          SADE_GATEWAY_EXPORT: ${{ vars.SADE_GATEWAY_EXPORT || vars.SADE_PAYMENT_GATEWAY_EXPORT }}
-        run: bash .github/scripts/sade_deploy_evidence.sh sade-release sade-evidence/sade-build-evidence.json
+        uses: ./sade-tool/.github/actions/deploy-evidence
+        with:
+          container: ${{ steps.deploy.outputs.container || vars.SADE_CONTAINER || vars.SADE_PAYMENT_CONTAINER }}
+          ci-release: sade-release
+          ci-build-id: ${{ steps.ci.outputs.build_id }}
+          environment: ${{ inputs.environment }}
+          deployment-version: ${{ inputs.deployment_version }}
+          config-revision: ${{ steps.deploy.outputs.config_revision || inputs.config_revision }}
+          container-jar-path: ${{ vars.SADE_CONTAINER_JAR_PATH }}
+          mappings-port: ${{ vars.SADE_MAPPINGS_PORT || vars.SADE_PAYMENT_MAPPINGS_PORT }}
+          mappings-path: ${{ vars.SADE_MAPPINGS_PATH || vars.SADE_PAYMENT_MAPPINGS_PATH }}
+          context-path: ${{ vars.SADE_CONTEXT_PATH }}
+          release-image: ${{ inputs.release_image }}
+          profile: ${{ vars.SADE_PROFILE || vars.SADE_PAYMENT_PROFILE }}
+          target-host: ${{ vars.SADE_TARGET_HOST || vars.SADE_PAYMENT_TARGET_HOST }}
+          target-port: ${{ vars.SADE_TARGET_PORT || vars.SADE_PAYMENT_TARGET_PORT }}
+          namespace: ${{ vars.SADE_NAMESPACE || vars.SADE_PAYMENT_NAMESPACE }}
+          gateway-export: ${{ vars.SADE_GATEWAY_EXPORT || vars.SADE_PAYMENT_GATEWAY_EXPORT }}
+          output: sade-evidence/sade-build-evidence.json
       - uses: actions/upload-artifact@v4
         with:
           name: sade-deploy-evidence

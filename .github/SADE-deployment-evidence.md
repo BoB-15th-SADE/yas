@@ -8,7 +8,7 @@ Each module uploads its own `sade-module-<fingerprint>` artifact. The commit's `
 
 Both `feat/ci` and the `sade-poc` Java image workflow package the JAR in the shared build workflow. Image publication checks the archived JAR against its CI receipt and compares the image's launch JAR with those same bytes before pushing. The image manifest records both the image digest and the JAR SHA-256. The `feat/ci` payment release also writes `yas-payment-image-<attempt>/payment-release.json`.
 
-Set the YAS Actions variable `SADE_CI_TOOL_REF` to a pinned SADE tooling commit. Maven and the packaged JAR supply the build metadata, and `SADE_JAVA_VERSION` can override the JDK selected from the POM.
+Set the YAS Actions variable `SADE_CI_TOOL_REF` to a pinned SADE tooling commit. The build and capture jobs use the SADE `code-evidence` and `deploy-evidence` composite actions from that revision. Maven and the packaged JAR supply the build metadata, and `SADE_JAVA_VERSION` can override the JDK selected from the POM.
 
 ## Production deployment
 
