@@ -56,7 +56,9 @@ jobs:
     name: Deploy or record the verified service build
     if: github.repository == 'BoB-15th-SADE/yas' && github.ref == 'refs/heads/feat/ci'
     environment: ${{ inputs.environment }}
-    runs-on: [self-hosted, '${{ vars.SADE_DEPLOY_RUNNER || vars.SADE_PAYMENT_DEPLOY_RUNNER || ''sade-local'' }}']
+    runs-on:
+      - self-hosted
+      - ${{ vars.SADE_DEPLOY_RUNNER || vars.SADE_PAYMENT_DEPLOY_RUNNER || (inputs.release_image != '' && 'sade-pc3') || 'sade-local' }}
     timeout-minutes: 30
     concurrency:
       group: yas-sade-deploy-${{ inputs.environment }}

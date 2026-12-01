@@ -32,9 +32,17 @@ same_image() {
 
 locked_image=$(awk '$1 == "PAYMENT" {print $2}' images.lock)
 payment=$(bash scripts/dc.sh config --format json payment | jq -ce '
-  .services.payment | {
+  .services.payment | . as $service | {
     image,
-    mappings: (.environment.MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE // "" | split(",") | map(gsub(" "; "")) | index("mappings") != null)
+    mappings: (.environment.MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE // "" | split(",") | map(gsub(" "; "")) | index("mappings") != null),
+    loopback_management: (
+      (.environment.MANAGEMENT_SERVER_PORT | try tonumber catch null) as $port
+      | (.environment.SERVER_PORT | try tonumber catch null) as $app_port
+      | ($port >= 1 and $port <= 65535 and $app_port != null
+         and .environment.MANAGEMENT_SERVER_ADDRESS == "127.0.0.1"
+         and $port != $app_port
+         and all($service.ports[]?; (.target | tonumber) != $port))
+    )
   }
 ')
 resolved_image=$(jq -er '.image' <<< "$payment")
@@ -43,8 +51,8 @@ if ! same_image "$locked_image" || ! same_image "$resolved_image"; then
   exit 1
 fi
 export IMAGE_PAYMENT="$resolved_image"
-if ! jq -e '.mappings' <<< "$payment" >/dev/null; then
-  echo 'Configure access to Actuator mappings for the payment evidence collector before deployment' >&2
+if ! jq -e '.mappings and .loopback_management' <<< "$payment" >/dev/null; then
+  echo 'Configure Actuator mappings on a separate, unpublished management port bound to 127.0.0.1' >&2
   exit 1
 fi
 
