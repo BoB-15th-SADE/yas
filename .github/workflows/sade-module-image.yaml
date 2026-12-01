@@ -1,0 +1,161 @@
+name: Publish the verified Spring Boot JAR
+
+on:
+  workflow_call:
+    inputs:
+      module:
+        required: true
+        type: string
+      branch_tags:
+        description: Publish the existing short-SHA and branch tags
+        type: boolean
+        default: false
+    outputs:
+      image:
+        value: ${{ jobs.publish.outputs.image }}
+      build_attempt:
+        value: ${{ jobs.publish.outputs.build_attempt }}
+
+permissions:
+  actions: read
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+      build_attempt: ${{ steps.release.outputs.attempt }}
+    env:
+      SADE_MODULE: ${{ inputs.module }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find the module release for this run
+        id: archive
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const module = process.env.SADE_MODULE;
+            if (!/^[a-z0-9][a-z0-9-]*$/.test(module)) throw new Error('Invalid release module name');
+            const prefix = `yas-${module}-release-`;
+            const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+              ...context.repo, run_id: context.runId,
+            });
+            const releases = artifacts.filter(artifact => !artifact.expired && artifact.name.startsWith(prefix))
+              .map(artifact => ({ name: artifact.name, attempt: Number(artifact.name.slice(prefix.length)) }))
+              .filter(artifact => Number.isSafeInteger(artifact.attempt) && artifact.attempt >= 1 &&
+                artifact.attempt <= Number(process.env.GITHUB_RUN_ATTEMPT))
+              .sort((a, b) => b.attempt - a.attempt);
+            if (!releases.length) throw new Error(`No verified release for module ${module}`);
+            core.setOutput('name', releases[0].name);
+            core.setOutput('attempt', releases[0].attempt);
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.archive.outputs.name }}
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          path: sade-release
+      - name: Check the CI receipt and stage its JAR
+        id: release
+        shell: bash
+        env:
+          BUILD_ATTEMPT: ${{ steps.archive.outputs.attempt }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          digest=$(sha256sum sade-release/service.jar | cut -d' ' -f1)
+          jq -e --arg commit "$GITHUB_SHA" --arg digest "$digest" --arg module "$SADE_MODULE" \
+            --arg build "$GITHUB_RUN_ID-$BUILD_ATTEMPT" '
+            .build.commit == $commit and .build.module == $module and .build.build_id == $build
+            and .build.artifact_sha256 == $digest
+          ' sade-release/sade-ci-input.json >/dev/null
+          jq -e --arg commit "$GITHUB_SHA" --arg digest "$digest" '
+            .build.revision == $commit and .build.sha256 == $digest
+          ' sade-release/sade-build-evidence.json >/dev/null
+          path=$(jq -er --arg module "$SADE_MODULE" '
+            .jar_path | select(startswith($module + "/") and test("^[a-zA-Z0-9._/-]+\\.jar$"))
+            | select((split("/") | any(. == "." or . == ".." or . == "")) | not)
+          ' sade-release/release.json)
+          mkdir -p "$(dirname "$path")"
+          cp sade-release/service.jar "$path"
+          case "$SADE_MODULE" in order|payment) package="yas-$SADE_MODULE" ;; *) package="yas-poc-$SADE_MODULE" ;; esac
+          owner=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')
+          printf 'image=ghcr.io/%s/%s\ndigest=%s\nattempt=%s\n' "$owner" "$package" "$digest" "$BUILD_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        if: inputs.branch_tags
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.release.outputs.image }}
+          tags: |
+            type=sha,format=short
+            type=ref,event=branch
+      - name: Build the image with the CI JAR
+        uses: docker/build-push-action@v6
+        with:
+          context: ./${{ inputs.module }}
+          platforms: linux/amd64
+          load: true
+          tags: yas-sade-release:local
+          labels: ${{ steps.meta.outputs.labels || format('org.opencontainers.image.revision={0}', github.sha) }}
+      - name: Verify the launch JAR and publish
+        id: publish
+        shell: bash
+        env:
+          IMAGE: ${{ steps.release.outputs.image }}
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags || format('{0}:sha-{1}-{2}', steps.release.outputs.image, github.sha, github.run_attempt) }}
+          JAR_DIGEST: ${{ steps.release.outputs.digest }}
+          BUILD_ATTEMPT: ${{ steps.release.outputs.attempt }}
+        run: |
+          probe=$(docker create yas-sade-release:local)
+          actual=$(mktemp)
+          log=$(mktemp)
+          trap 'docker rm "$probe" >/dev/null; rm -f -- "$actual" "$log"' EXIT
+          launch_jar=$(docker inspect --type container -- "$probe" | python3 .github/scripts/sade_container.py jar)
+          docker cp "$probe:$launch_jar" "$actual"
+          if ! cmp -s sade-release/service.jar "$actual"; then
+            echo 'The image does not contain the CI-verified launch JAR' >&2
+            exit 1
+          fi
+
+          digest=
+          while IFS= read -r tag; do
+            [[ -n "$tag" ]] || continue
+            docker tag yas-sade-release:local "$tag"
+            docker push "$tag" | tee "$log"
+            pushed=$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' "$log" | tail -n1)
+            [[ "$pushed" =~ ^sha256:[0-9a-f]{64}$ && ( -z "$digest" || "$digest" == "$pushed" ) ]]
+            digest=$pushed
+          done <<< "$IMAGE_TAGS"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image="$IMAGE@$digest"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+          mkdir -p image-manifest
+          jq -n --arg service "$SADE_MODULE" --arg image "$IMAGE" --arg digest "$digest" \
+            --arg revision "$GITHUB_SHA" --arg tags "$IMAGE_TAGS" --arg jar "$JAR_DIGEST" \
+            --arg build "$GITHUB_RUN_ID-$BUILD_ATTEMPT" \
+            '{service:$service,image:$image,digest:$digest,source_revision:$revision,
+              tags:($tags | split("\n") | map(select(length > 0))),jar_sha256:$jar,build_id:$build}' \
+            > image-manifest/image.json
+          jq -n --arg commit "$GITHUB_SHA" --arg image "$image" --arg jar "$JAR_DIGEST" \
+            --arg build "$GITHUB_RUN_ID-$BUILD_ATTEMPT" \
+            '{commit:$commit,build_id:$build,image:$image,jar_sha256:$jar}' > payment-release.json
+          printf 'Released %s image `%s`\n' "$SADE_MODULE" "$image" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-manifest-${{ inputs.module }}
+          path: image-manifest/image.json
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        if: inputs.module == 'payment' && !inputs.branch_tags
+        with:
+          name: yas-payment-image-${{ github.run_attempt }}
+          path: payment-release.json
+          if-no-files-found: error

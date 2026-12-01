@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-phase=${1:?Use final or deployed}
+phase=${1:?Use indexed, final or deployed}
 : "${SADE_URL:?Set the SADE_URL variable}"
 : "${SADE_SOURCE_ID:?Set the SADE_SOURCE_ID variable}"
 base=${SADE_URL%/}
@@ -27,7 +27,10 @@ sade_request() (
 )
 
 report=sade-evidence/sade-build-evidence.json
-if [[ "$phase" == final ]]; then
+if [[ "$phase" == indexed ]]; then
+  payload=$(jq -n --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" \
+    --arg commit "$GITHUB_SHA" '{repo:$repo,branch:$branch,commit:$commit}')
+elif [[ "$phase" == final ]]; then
   build_id=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
   payload=$(jq -ce '{repo,branch,scan_root,build,commit:.build.commit}' sade-evidence/sade-ci-input.json)
 elif [[ "$phase" == deployed ]]; then
@@ -83,23 +86,39 @@ done < <(jq -r '.artifacts[].name' <<< "$detail")
 
 jq -e --arg commit "$GITHUB_SHA" '.repo.commit == $commit' \
   sade-code-scan-results/code_inventory.json >/dev/null
-jq -e --arg build "$build_id" --argjson request "$payload" \
-  --slurpfile report "$report" \
-  '.payload.build.build_id == $build and .payload.build.module == $request.build.module
-    and .payload.build.artifact_sha256 == $report[0].build.sha256' \
-  sade-code-scan-results/code_evidence.json >/dev/null
-compiler=$(jq -r '.payload.ci_enrichment.compiler.status' sade-code-scan-results/code_evidence.json)
-if [[ "$compiler" != accepted && ( "$phase" != deployed || "$compiler" != partial ) ]]; then
-  jq -c '.payload.ci_enrichment.compiler | {status, reasons}' sade-code-scan-results/code_evidence.json >&2
-  exit 1
+if [[ "$phase" == indexed ]]; then
+  missing=$(jq -r --slurpfile index sade-evidence/sade-build-index.json '
+    .build_evidence as $reports
+    | $index[0].modules[]
+    | .module as $module
+    | select(any($reports[]?;
+        .module == $module and .file == (".sade-ci/modules/" + $module + "/sade-build-evidence.json")
+        and (.revision_match == "match" or .build_inputs_match == "match")) | not)
+    | .module
+  ' sade-code-scan-results/code_inventory.json)
+  if [[ -n "$missing" ]]; then
+    printf 'Missing verified CI JAR evidence for:\n%s\n' "$missing" >&2
+    exit 1
+  fi
+else
+  jq -e --arg build "$build_id" --argjson request "$payload" \
+    --slurpfile report "$report" \
+    '.payload.build.build_id == $build and .payload.build.module == $request.build.module
+      and .payload.build.artifact_sha256 == $report[0].build.sha256' \
+    sade-code-scan-results/code_evidence.json >/dev/null
+  compiler=$(jq -r '.payload.ci_enrichment.compiler.status' sade-code-scan-results/code_evidence.json)
+  if [[ "$compiler" != accepted && ( "$phase" != deployed || "$compiler" != partial ) ]]; then
+    jq -c '.payload.ci_enrichment.compiler | {status, reasons}' sade-code-scan-results/code_evidence.json >&2
+    exit 1
+  fi
+  jq -e --arg phase "$phase" --slurpfile report "$report" '
+    any(.build_evidence[]?; .service == $report[0].service and .revision_match == "match"
+      and .build == $report[0].build and .dependencies == $report[0].dependencies
+      and ($phase != "deployed" or (.ci_build_match == "match"
+        and .capture == $report[0].capture and .registered_routes == $report[0].registered_routes
+        and .gateway_routes == $report[0].gateway_routes)))
+    ' sade-code-scan-results/code_inventory.json >/dev/null
 fi
-jq -e --arg phase "$phase" --slurpfile report "$report" '
-  any(.build_evidence[]?; .service == $report[0].service and .revision_match == "match"
-    and .build == $report[0].build and .dependencies == $report[0].dependencies
-    and ($phase != "deployed" or (.ci_build_match == "match"
-      and .capture == $report[0].capture and .registered_routes == $report[0].registered_routes
-      and .gateway_routes == $report[0].gateway_routes)))
-  ' sade-code-scan-results/code_inventory.json >/dev/null
 
 mapped=
 for ((attempt=0; attempt<60; attempt++)); do
@@ -110,5 +129,11 @@ for ((attempt=0; attempt<60; attempt++)); do
 done
 [[ -n "$mapped" ]] || { echo "Dashboard mapping timed out" >&2; exit 1; }
 count=$(jq '.apis | length' sade-code-scan-results/code_inventory.json)
-printf 'SADE scan %s: %s APIs, compiler %s, dashboard run %s\n' \
-  "$scan_id" "$count" "$compiler" "$mapped" >> "$GITHUB_STEP_SUMMARY"
+if [[ "$phase" == indexed ]]; then
+  modules=$(jq '.modules | length' sade-evidence/sade-build-index.json)
+  printf 'SADE scan %s: %s APIs, verified CI JAR evidence for %s modules, dashboard run %s\n' \
+    "$scan_id" "$count" "$modules" "$mapped" >> "$GITHUB_STEP_SUMMARY"
+else
+  printf 'SADE scan %s: %s APIs, compiler %s, dashboard run %s\n' \
+    "$scan_id" "$count" "$compiler" "$mapped" >> "$GITHUB_STEP_SUMMARY"
+fi

@@ -1,10 +1,14 @@
 # YAS CI and deployment evidence
 
-The YAS CI workflow publishes `ghcr.io/bob-15th-sade/yas-payment` after CI and CodeScan succeed. Release uses the JAR from `yas-payment-release-<attempt>` and records the pinned image, source commit, build ID, and JAR hash in `yas-payment-image-<attempt>/payment-release.json`.
+## Build and reuse CI evidence
 
-## Choose a CI module
+YAS CI fingerprints every executable Spring Boot reactor module from the Git tree objects for its source, local dependencies, and shared Maven and build files. A cold or expired cache builds the affected modules. A push that changes only `cart/` builds cart evidence once the other modules have reusable evidence.
 
-Set the YAS repository variable `SADE_MODULE` to the Maven module path to scan (for example, `cart`). The default is `payment` for the existing release. CI reads the JDK from the POM, records the actual compiler runtime and Maven version, and uses Maven's effective POM and resolved JAR list to locate the packaged JAR and local reactor libraries. Use `SADE_JAVA_VERSION` or `SADE_SERVICE` only when the repository needs to override the normal POM or service name. The existing production Release and Deploy jobs are limited to the payment module.
+Each module uploads its own `sade-module-<fingerprint>` artifact. The commit's `sade-code-evidence-index` lists the input paths and fingerprint for each module. SADE can reuse prior evidence after verifying the same build inputs and retains the original build commit and JAR digest.
+
+Both `feat/ci` and the `sade-poc` Java image workflow package the JAR in the shared build workflow. Image publication checks the archived JAR against its CI receipt and compares the image's launch JAR with those same bytes before pushing. The image manifest records both the image digest and the JAR SHA-256. The `feat/ci` payment release also writes `yas-payment-image-<attempt>/payment-release.json`.
+
+Set the YAS Actions variable `SADE_CI_TOOL_REF` to a pinned SADE tooling commit. Maven and the packaged JAR supply the build metadata, and `SADE_JAVA_VERSION` can override the JDK selected from the POM.
 
 ## Production deployment
 
@@ -30,4 +34,4 @@ Existing `SADE_PAYMENT_*` environment settings for collection are accepted by th
 
 `SADE_URL`, `SADE_SOURCE_ID` and optional `SADE_CA_CERT` configure the rescan runner as in YAS CI. The running SADE worker must support the deployment report metadata and CI build comparison.
 
-For capture only, run `sade-deploy-evidence.yaml` from the deployed YAS commit with the successful CI run ID, environment, deployment version, and applied configuration revision. GitHub requires the workflow on the default branch to enable manual dispatch.
+For capture only, run `sade-deploy-evidence.yaml` from the deployed YAS commit with the successful CI run ID, environment, deployment version, and applied configuration revision. Select the Maven module when that CI run produced more than one release. GitHub requires the workflow on the default branch to enable manual dispatch.

@@ -2,9 +2,8 @@
 # Servers only pull and run these images (the ops repository pins them by digest).
 # order/payment keep their existing repository-owned packages.
 # Other fork builds use yas-poc-<service>, separate from the protected upstream mirror packages.
-# Only services whose folder changed are rebuilt; common-library, pom.xml or this file rebuild all.
+# Java images use the exact JAR collected by the shared SADE module build.
 # Tags: sha-<short> for the exact commit and the branch name; OCI labels come from docker/metadata-action.
-# Same build as YAS's own CI (JDK 25 temurin, Maven, the service's Dockerfile) but tests do not gate the image.
 name: images
 
 on:
@@ -31,6 +30,12 @@ on:
       - common-library/**
       - pom.xml
       - .github/workflows/images.yml
+      - .github/workflows/sade-*.yaml
+      - .github/scripts/**
+      - .github/sade-build-index.yml
+      - .mvn/**
+      - checkstyle/**
+      - mvnw
   workflow_dispatch:
 
 permissions:
@@ -38,12 +43,54 @@ permissions:
   packages: write
 
 jobs:
+  plan:
+    name: Plan Java image builds
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/sade-build-plan.yaml
+    with:
+      refresh: ${{ github.event_name == 'workflow_dispatch' }}
+
+  build:
+    name: Build the verified ${{ matrix.module }} JAR
+    needs: plan
+    if: needs.plan.outputs.build != '[]'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.build) }}
+    uses: ./.github/workflows/sade-module-build.yaml
+    with:
+      module: ${{ matrix.module }}
+      fingerprint: ${{ matrix.fingerprint }}
+
+  release:
+    name: Publish the verified ${{ matrix.module }} image
+    needs: [plan, build]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.release != '[]' &&
+      (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.plan.outputs.build == '[]'))
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.release) }}
+    uses: ./.github/workflows/sade-module-image.yaml
+    with:
+      module: ${{ matrix.module }}
+      branch_tags: true
+
   changes:
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
-      java: ${{ steps.pick.outputs.java }}
       frontend: ${{ steps.pick.outputs.frontend }}
     steps:
       - uses: actions/checkout@v4
@@ -55,9 +102,6 @@ jobs:
           BEFORE: ${{ github.event.before }}
           SHA: ${{ github.sha }}
         run: |
-          set -euo pipefail
-          java_all="order payment promotion storefront-bff backoffice-bff product media customer cart rating tax inventory location sampledata"
-          frontend_all="storefront backoffice"
           all=false
           changed=""
           if [ "$EVENT" != push ] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
@@ -66,81 +110,14 @@ jobs:
             changed=$(git diff --name-only "$BEFORE" "$SHA")
             if grep -qE '^(common-library/|pom\.xml$|\.github/workflows/images\.yml$)' <<<"$changed"; then all=true; fi
           fi
-          pick() {
-            for s in $1; do
-              if $all || grep -q "^$s/" <<<"$changed" || { [ "$s" = payment ] && grep -q '^payment-paypal/' <<<"$changed"; }; then
-                case $s in order|payment) img="yas-$s" ;; *) img="yas-poc-$s" ;; esac
-                printf '{"service":"%s","image":"%s"}\n' "$s" "$img"
+          frontends() {
+            for service in storefront backoffice; do
+              if "$all" || grep -q "^$service/" <<<"$changed"; then
+                printf '{"service":"%s","image":"yas-poc-%s"}\n' "$service" "$service"
               fi
-            done | jq -sc .
+            done
           }
-          echo "java=$(pick "$java_all")" >> "$GITHUB_OUTPUT"
-          echo "frontend=$(pick "$frontend_all")" >> "$GITHUB_OUTPUT"
-          echo "all=$all"; cat "$GITHUB_OUTPUT"
-
-  build:
-    runs-on: ubuntu-latest
-    needs: changes
-    if: needs.changes.outputs.java != '[]'
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.changes.outputs.java) }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          java-version: '25'
-          distribution: temurin
-          cache: maven
-      - name: Maven package (tests skipped)
-        run: mvn -B -ntp clean package -DskipTests -pl ${{ matrix.service }} -am
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
-          tags: |
-            type=sha,format=short
-            type=ref,event=branch
-      - id: image
-        uses: docker/build-push-action@v6
-        with:
-          context: ./${{ matrix.service }}
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-      - name: Record immutable image reference
-        env:
-          SERVICE: ${{ matrix.service }}
-          IMAGE_METADATA: ${{ steps.meta.outputs.json }}
-          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
-          SOURCE_REVISION: ${{ github.sha }}
-        run: |
-          mkdir -p image-manifest
-          python3 - <<'PY'
-          import json, os, pathlib, re
-          metadata = json.loads(os.environ["IMAGE_METADATA"])
-          digest = os.environ["IMAGE_DIGEST"]
-          assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest), digest
-          image = metadata["tags"][0].rsplit(":", 1)[0]
-          manifest = {"service": os.environ["SERVICE"], "image": image,
-                      "digest": digest, "source_revision": os.environ["SOURCE_REVISION"],
-                      "tags": metadata["tags"]}
-          pathlib.Path("image-manifest/image.json").write_text(json.dumps(manifest, indent=2))
-          print(json.dumps(manifest))
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: image-manifest-${{ matrix.service }}
-          path: image-manifest/image.json
-          if-no-files-found: error
+          echo "frontend=$(frontends | jq -sc .)" >> "$GITHUB_OUTPUT"
 
   frontend:
     runs-on: ubuntu-latest

@@ -1,0 +1,162 @@
+name: Build a Spring Boot module and collect SADE evidence
+
+on:
+  workflow_call:
+    inputs:
+      module:
+        required: true
+        type: string
+      fingerprint:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SADE_CI_TOOL_REF: ${{ vars.SADE_CI_TOOL_REF }}
+      SADE_MODULE: ${{ inputs.module }}
+      SADE_JAVA_VERSION: ${{ vars.SADE_JAVA_VERSION }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate the build plan and SADE tools
+        env:
+          EXPECTED_FINGERPRINT: ${{ inputs.fingerprint }}
+        shell: bash
+        run: |
+          actual=$(python3 -B .github/scripts/sade_build_index.py --commit "$GITHUB_SHA" --module "$SADE_MODULE")
+          if [[ "$actual" != "$EXPECTED_FINGERPRINT" ]]; then
+            echo 'Module fingerprint differs from the source checkout' >&2
+            exit 1
+          fi
+          if [[ ! "$SADE_CI_TOOL_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Set the SADE_CI_TOOL_REF repository variable to the full SHA of the SADE tooling commit" >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          repository: BoB-15th-SADE/sade-api
+          ref: ${{ env.SADE_CI_TOOL_REF }}
+          path: sade-tool
+      - name: Read the Maven module and required JDK
+        id: project
+        shell: bash
+        run: python3.12 .github/scripts/sade_ci_inputs.py describe --module "$SADE_MODULE" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ steps.project.outputs.java }}
+          cache: maven
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        env:
+          RUNNER_TOOL_CACHE: ${{ runner.temp }}/sade-uv-tool-cache
+        with:
+          version: '0.12.6'
+          enable-cache: false
+      - name: Install the selected reactor dependencies
+        shell: bash
+        run: |
+          bash .github/scripts/sade_maven.sh -pl "$SADE_MODULE" -am \
+            org.codehaus.mojo:flatten-maven-plugin:1.6.0:flatten \
+            -DflattenMode=resolveCiFriendlies -DupdatePomFile=true -DskipTests clean install
+      - name: Read Maven build settings and resolved JARs
+        shell: bash
+        run: |
+          mkdir -p sade-evidence
+          bash .github/scripts/sade_maven.sh --version > sade-evidence/maven-version.txt
+          bash .github/scripts/sade_maven.sh -pl "$SADE_MODULE" -am \
+            org.apache.maven.plugins:maven-help-plugin:3.5.1:effective-pom \
+            -Doutput="$GITHUB_WORKSPACE/sade-evidence/effective-pom.xml"
+          bash .github/scripts/sade_maven.sh -pl "$SADE_MODULE" \
+            org.apache.maven.plugins:maven-dependency-plugin:3.7.1:list -DincludeScope=runtime \
+            -DoutputAbsoluteArtifactFilename=true -DoutputFile="$GITHUB_WORKSPACE/sade-evidence/resolved-jars.txt"
+      - name: Build and install the pinned SADE javac plugin
+        shell: bash
+        run: |
+          mkdir -p sade-evidence/plugin-classes
+          javac -d sade-evidence/plugin-classes sade-tool/deploy/integrations/spring/compiler/Plugin.java
+          cp -R sade-tool/deploy/integrations/spring/compiler/META-INF sade-evidence/plugin-classes/
+          jar --create --file sade-evidence/sade-javac-plugin.jar -C sade-evidence/plugin-classes .
+          bash .github/scripts/sade_maven.sh -N org.apache.maven.plugins:maven-install-plugin:3.1.4:install-file \
+            -Dfile="$GITHUB_WORKSPACE/sade-evidence/sade-javac-plugin.jar" \
+            -DgroupId=com.example.sade -DartifactId=sade-javac-plugin \
+            -Dversion="$SADE_CI_TOOL_REF" -Dpackaging=jar
+      - name: Prepare approved sources and reactor dependencies
+        id: build
+        shell: bash
+        run: |
+          python3.12 .github/scripts/sade_ci_inputs.py prepare --module "$SADE_MODULE" \
+            --effective-pom sade-evidence/effective-pom.xml \
+            --resolved-jars sade-evidence/resolved-jars.txt \
+            --toolchain sade-evidence/maven-version.txt \
+            --output-dir sade-evidence >> "$GITHUB_OUTPUT"
+      - name: Package the selected module with SADE symbols
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}/sade-tool/libs/sade-common/src
+        run: |
+          python3.12 sade-tool/deploy/integrations/spring/ci_scan.py policy \
+            --approval sade-evidence/approval.json \
+            --report sade-evidence/compiler-symbols.tsv \
+            --output sade-evidence/approved.tsv
+          bash .github/scripts/sade_maven.sh -pl "$SADE_MODULE" -Psade-ci clean package \
+            -Dmaven.test.skip=true \
+            -Dsade.plugin.version="$SADE_CI_TOOL_REF" \
+            -Dsade.source.root="$GITHUB_WORKSPACE/$SADE_MODULE" \
+            -Dsade.approved.tsv="$GITHUB_WORKSPACE/sade-evidence/approved.tsv" \
+            -Dsade.report.out="$GITHUB_WORKSPACE/sade-evidence/compiler-symbols.tsv"
+      - name: Collect evidence from the packaged Spring Boot JAR
+        shell: bash
+        env:
+          SADE_SERVICE_NAME: ${{ steps.build.outputs.service }}
+          SADE_JAR: ${{ steps.build.outputs.jar }}
+        run: |
+          mkdir -p sade-release
+          cp "$SADE_JAR" sade-release/service.jar
+          uv run --project sade-tool --frozen --no-dev --package sade-code-worker \
+            --python "$(command -v python3.12)" --no-managed-python \
+            python -m sade_code_worker.scan.build_evidence \
+            --jar sade-release/service.jar --service "$SADE_SERVICE_NAME" --revision "$GITHUB_SHA" \
+            --out sade-evidence/sade-build-evidence.json
+          jq -e --slurpfile report sade-evidence/sade-build-evidence.json '
+            if all(.approved_dependencies[]; .binary.sha256 as $sha
+                | ([$report[0].dependencies[] | select(.sha256 == $sha)] | length) == 1)
+            then .build.artifact_sha256 = $report[0].build.sha256
+            else error("A packaged reactor JAR differs from the compiler dependency")
+            end
+          ' sade-evidence/approval.json > sade-evidence/packaged-approval.json
+      - name: Package SADE scan input
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}/sade-tool/libs/sade-common/src
+        run: |
+          python3.12 sade-tool/deploy/integrations/spring/ci_scan.py package \
+            --approval sade-evidence/packaged-approval.json \
+            --report sade-evidence/compiler-symbols.tsv \
+            --resolved-gavs sade-evidence/resolved-gavs.json \
+            --output sade-evidence/sade-ci-input.json
+          python3.12 -c 'from pathlib import Path; p=Path("sade-evidence/sade-ci-input.json"); assert p.stat().st_size < 4*1024*1024, "SADE input exceeds the artifact reader limit"'
+      - name: Prepare the verified service release
+        shell: bash
+        env:
+          JAR_PATH: ${{ steps.build.outputs.jar }}
+        run: |
+          cp sade-evidence/sade-ci-input.json sade-evidence/sade-build-evidence.json sade-release/
+          jq -n --arg path "$JAR_PATH" '{jar_path:$path}' > sade-release/release.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yas-${{ inputs.module }}-release-${{ github.run_attempt }}
+          path: sade-release/
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sade-module-${{ inputs.fingerprint }}
+          path: |
+            sade-evidence/sade-ci-input.json
+            sade-evidence/sade-build-evidence.json
+          if-no-files-found: error

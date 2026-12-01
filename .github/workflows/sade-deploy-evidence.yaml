@@ -7,6 +7,10 @@ on:
         description: Successful YAS CI run that produced the deployed service JAR
         required: true
         type: string
+      module:
+        description: Maven module to capture when the run built several services
+        required: false
+        type: string
       environment:
         description: GitHub environment where the service was deployed
         required: true
@@ -23,6 +27,9 @@ on:
     inputs:
       ci_run_id:
         required: true
+        type: string
+      module:
+        required: false
         type: string
       environment:
         required: true
@@ -71,6 +78,7 @@ jobs:
           CI_RUN_ID: ${{ inputs.ci_run_id }}
           RELEASE_IMAGE: ${{ inputs.release_image }}
           RELEASE_ATTEMPT: ${{ inputs.release_attempt }}
+          RELEASE_MODULE: ${{ inputs.module }}
         with:
           script: |
             const runId = Number(process.env.CI_RUN_ID);
@@ -90,17 +98,27 @@ jobs:
               core.setFailed('Use the verified YAS CI release for the exact feat/ci commit being deployed');
               return;
             }
-            const pattern = new RegExp(`^yas-[a-zA-Z0-9][a-zA-Z0-9._-]*-release-${attempt}$`);
+            const module = deploying ? 'payment' : process.env.RELEASE_MODULE;
+            if (module && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(module)) {
+              core.setFailed('Expected a Maven module name');
+              return;
+            }
             const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
               ...context.repo, run_id: runId,
             });
-            const releases = artifacts.filter(artifact => !artifact.expired && pattern.test(artifact.name));
-            if (releases.length !== 1) {
-              core.setFailed('Expected exactly one verified service release for this CI run attempt');
+            const releases = artifacts.filter(artifact => !artifact.expired)
+              .map(artifact => ({ name: artifact.name, match: /^yas-([A-Za-z0-9][A-Za-z0-9._-]*)-release-([1-9][0-9]*)$/.exec(artifact.name) }))
+              .filter(artifact => artifact.match && (!module || artifact.match[1] === module))
+              .map(artifact => ({ name: artifact.name, module: artifact.match[1], attempt: Number(artifact.match[2]) }))
+              .filter(artifact => Number.isSafeInteger(artifact.attempt) &&
+                (deploying ? artifact.attempt === attempt : artifact.attempt <= attempt))
+              .sort((a, b) => b.attempt - a.attempt);
+            if (!releases.length || new Set(releases.map(artifact => artifact.module)).size !== 1) {
+              core.setFailed('Select the Maven module with a verified release from this CI run');
               return;
             }
             core.setOutput('release', releases[0].name);
-            core.setOutput('build_id', `${runId}-${attempt}`);
+            core.setOutput('build_id', `${runId}-${releases[0].attempt}`);
       - uses: actions/download-artifact@v4
         with:
           name: ${{ steps.ci.outputs.release }}
