@@ -106,9 +106,16 @@ else
     '.payload.build.build_id == $build and .payload.build.module == $request.build.module
       and .payload.build.artifact_sha256 == $report[0].build.sha256' \
     sade-code-scan-results/code_evidence.json >/dev/null
-  compiler=$(jq -r '.payload.ci_enrichment.compiler.status' sade-code-scan-results/code_evidence.json)
+  compiler_result=$(jq -c --argjson request "$payload" '
+    .payload.ci_enrichment
+    | if has("modules") then
+        ([.modules[] | select(.module == $request.build.module)] | first | .compiler)
+      else .compiler end
+  ' sade-code-scan-results/code_evidence.json)
+  compiler=$(jq -r '.status // "ignored"' <<< "$compiler_result")
   if [[ "$compiler" != accepted && ( "$phase" != deployed || "$compiler" != partial ) ]]; then
-    jq -c '.payload.ci_enrichment.compiler | {status, reasons}' sade-code-scan-results/code_evidence.json >&2
+    jq -c '{status: (.status // "ignored"), reasons: (.reasons // ["module_compiler_evidence_missing"])}' \
+      <<< "$compiler_result" >&2
     exit 1
   fi
   jq -e --arg phase "$phase" --slurpfile report "$report" '
@@ -133,6 +140,11 @@ if [[ "$phase" == indexed ]]; then
   modules=$(jq '.modules | length' sade-evidence/sade-build-index.json)
   printf 'SADE scan %s: %s APIs, verified CI JAR evidence for %s modules, dashboard run %s\n' \
     "$scan_id" "$count" "$modules" "$mapped" >> "$GITHUB_STEP_SUMMARY"
+  jq -r '
+    .payload.ci_enrichment.modules[]?
+    | "- `\(.module)` — `\(.compiler.status)` (\(.compiler.verified_call_count) verified calls)"
+      + (if (.compiler.reasons | length) > 0 then ": " + (.compiler.reasons | join(", ")) else "" end)
+  ' sade-code-scan-results/code_evidence.json >> "$GITHUB_STEP_SUMMARY"
 else
   printf 'SADE scan %s: %s APIs, compiler %s, dashboard run %s\n' \
     "$scan_id" "$count" "$compiler" "$mapped" >> "$GITHUB_STEP_SUMMARY"
