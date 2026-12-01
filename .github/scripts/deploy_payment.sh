@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 release_jar=$(cd "$(dirname "${1:?Provide the CI release JAR}")" && pwd)/$(basename "$1")
 image=${SADE_PAYMENT_RELEASE_IMAGE:?Provide the published payment image}
 if [[ ${SADE_ENVIRONMENT:-} != prod || ! "$image" =~ ^ghcr\.io/bob-15th-sade/yas-payment@sha256:[0-9a-f]{64}$ ]]; then
@@ -33,7 +34,6 @@ locked_image=$(awk '$1 == "PAYMENT" {print $2}' images.lock)
 payment=$(bash scripts/dc.sh config --format json payment | jq -ce '
   .services.payment | {
     image,
-    port: (.environment.MANAGEMENT_SERVER_PORT // .environment.SERVER_PORT),
     mappings: (.environment.MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE // "" | split(",") | map(gsub(" "; "")) | index("mappings") != null)
   }
 ')
@@ -47,8 +47,6 @@ if ! jq -e '.mappings' <<< "$payment" >/dev/null; then
   echo 'Configure access to Actuator mappings for the payment evidence collector before deployment' >&2
   exit 1
 fi
-port=${SADE_PAYMENT_MAPPINGS_PORT:-$(jq -er '.port' <<< "$payment")}
-[[ "$port" =~ ^[0-9]{1,5}$ ]]
 
 # Check the image's JAR before changing the running service.
 bash scripts/dc.sh pull --quiet payment
@@ -61,7 +59,8 @@ cleanup() {
 }
 trap cleanup EXIT
 probe=$(docker create "$resolved_image")
-docker cp "$probe:/app.jar" "$work/payment.jar"
+jar_path=$(docker inspect --type container -- "$probe" | python3.12 "$script_dir/sade_container.py" jar)
+docker cp "$probe:$jar_path" "$work/payment.jar"
 if ! cmp -s "$release_jar" "$work/payment.jar"; then
   echo 'The release image does not contain the CI-verified JAR' >&2
   exit 1
@@ -70,4 +69,4 @@ fi
 bash scripts/dc.sh up -d --no-deps --wait --wait-timeout 600 payment
 container=$(bash scripts/dc.sh ps -q payment)
 [[ "$container" =~ ^[a-f0-9]{12,64}$ ]]
-printf 'container=%s\nconfig_revision=%s\nmappings_port=%s\n' "$container" "$config_revision" "$port" >> "$GITHUB_OUTPUT"
+printf 'container=%s\nconfig_revision=%s\n' "$container" "$config_revision" >> "$GITHUB_OUTPUT"

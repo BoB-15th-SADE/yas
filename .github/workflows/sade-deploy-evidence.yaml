@@ -1,14 +1,14 @@
-name: YAS payment deployment evidence
+name: YAS deployment evidence
 
 on:
   workflow_dispatch:
     inputs:
       ci_run_id:
-        description: Successful YAS CI run that produced the deployed payment JAR
+        description: Successful YAS CI run that produced the deployed service JAR
         required: true
         type: string
       environment:
-        description: GitHub environment where payment was deployed
+        description: GitHub environment where the service was deployed
         required: true
         type: environment
       deployment_version:
@@ -46,16 +46,17 @@ permissions:
 
 jobs:
   capture:
-    name: Deploy or record the verified payment build
+    name: Deploy or record the verified service build
     if: github.repository == 'BoB-15th-SADE/yas' && github.ref == 'refs/heads/feat/ci'
     environment: ${{ inputs.environment }}
-    runs-on: [self-hosted, '${{ vars.SADE_PAYMENT_DEPLOY_RUNNER || ''sade-local'' }}']
+    runs-on: [self-hosted, '${{ vars.SADE_DEPLOY_RUNNER || vars.SADE_PAYMENT_DEPLOY_RUNNER || ''sade-local'' }}']
     timeout-minutes: 30
     concurrency:
-      group: yas-payment-deploy-${{ inputs.environment }}
+      group: yas-sade-deploy-${{ inputs.environment }}
       cancel-in-progress: false
     outputs:
       build_id: ${{ steps.ci.outputs.build_id }}
+      module: ${{ steps.build.outputs.module }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -89,7 +90,16 @@ jobs:
               core.setFailed('Use the verified YAS CI release for the exact feat/ci commit being deployed');
               return;
             }
-            core.setOutput('release', `yas-payment-release-${attempt}`);
+            const pattern = new RegExp(`^yas-[a-zA-Z0-9][a-zA-Z0-9._-]*-release-${attempt}$`);
+            const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+              ...context.repo, run_id: runId,
+            });
+            const releases = artifacts.filter(artifact => !artifact.expired && pattern.test(artifact.name));
+            if (releases.length !== 1) {
+              core.setFailed('Expected exactly one verified service release for this CI run attempt');
+              return;
+            }
+            core.setOutput('release', releases[0].name);
             core.setOutput('build_id', `${runId}-${attempt}`);
       - uses: actions/download-artifact@v4
         with:
@@ -97,6 +107,21 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.ci_run_id }}
           path: sade-release
+      - name: Read the verified module and release JAR
+        id: build
+        shell: bash
+        env:
+          SADE_CI_BUILD_ID: ${{ steps.ci.outputs.build_id }}
+        run: |
+          module=$(jq -er --arg commit "$GITHUB_SHA" --arg id "$SADE_CI_BUILD_ID" '
+            select(.build.commit == $commit and .build.build_id == $id)
+            | .build.module | strings | select(length > 0)
+          ' sade-release/sade-ci-input.json)
+          service=$(jq -er '.service | select(test("^[A-Za-z0-9][A-Za-z0-9._-]*$"))' sade-release/sade-build-evidence.json)
+          jar=sade-release/service.jar
+          if [[ ! -f "$jar" ]]; then jar="sade-release/$service.jar"; fi
+          test -f "$jar"
+          printf 'module=%s\njar=%s\n' "$module" "$jar" >> "$GITHUB_OUTPUT"
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         env:
           RUNNER_TOOL_CACHE: ${{ runner.temp }}/sade-uv-tool-cache
@@ -111,24 +136,27 @@ jobs:
           SADE_PAYMENT_RELEASE_IMAGE: ${{ inputs.release_image }}
           SADE_PAYMENT_OPS_DIR: ${{ vars.SADE_PAYMENT_OPS_DIR }}
           SADE_ENVIRONMENT: ${{ inputs.environment }}
-          SADE_PAYMENT_MAPPINGS_PORT: ${{ vars.SADE_PAYMENT_MAPPINGS_PORT }}
-        run: bash .github/scripts/deploy_payment.sh sade-release/payment.jar
-      - name: Collect evidence from the running payment container
+          SADE_CONTAINER_JAR_PATH: ${{ vars.SADE_CONTAINER_JAR_PATH }}
+          RELEASE_JAR: ${{ steps.build.outputs.jar }}
+        run: bash .github/scripts/deploy_payment.sh "$RELEASE_JAR"
+      - name: Collect evidence from the running service container
         shell: bash
         env:
           SADE_CI_BUILD_ID: ${{ steps.ci.outputs.build_id }}
           SADE_ENVIRONMENT: ${{ inputs.environment }}
           SADE_DEPLOYMENT_VERSION: ${{ inputs.deployment_version }}
           SADE_CONFIG_REVISION: ${{ steps.deploy.outputs.config_revision || inputs.config_revision }}
-          SADE_PAYMENT_CONTAINER: ${{ steps.deploy.outputs.container || vars.SADE_PAYMENT_CONTAINER }}
-          SADE_PAYMENT_MAPPINGS_PORT: ${{ steps.deploy.outputs.mappings_port || vars.SADE_PAYMENT_MAPPINGS_PORT }}
-          SADE_PAYMENT_MAPPINGS_PATH: ${{ vars.SADE_PAYMENT_MAPPINGS_PATH }}
-          SADE_PAYMENT_RELEASE_IMAGE: ${{ inputs.release_image }}
-          SADE_PAYMENT_PROFILE: ${{ vars.SADE_PAYMENT_PROFILE }}
-          SADE_PAYMENT_TARGET_HOST: ${{ vars.SADE_PAYMENT_TARGET_HOST }}
-          SADE_PAYMENT_TARGET_PORT: ${{ vars.SADE_PAYMENT_TARGET_PORT }}
-          SADE_PAYMENT_NAMESPACE: ${{ vars.SADE_PAYMENT_NAMESPACE }}
-          SADE_PAYMENT_GATEWAY_EXPORT: ${{ vars.SADE_PAYMENT_GATEWAY_EXPORT }}
+          SADE_CONTAINER: ${{ steps.deploy.outputs.container || vars.SADE_CONTAINER || vars.SADE_PAYMENT_CONTAINER }}
+          SADE_CONTAINER_JAR_PATH: ${{ vars.SADE_CONTAINER_JAR_PATH }}
+          SADE_MAPPINGS_PORT: ${{ vars.SADE_MAPPINGS_PORT || vars.SADE_PAYMENT_MAPPINGS_PORT }}
+          SADE_MAPPINGS_PATH: ${{ vars.SADE_MAPPINGS_PATH || vars.SADE_PAYMENT_MAPPINGS_PATH }}
+          SADE_CONTEXT_PATH: ${{ vars.SADE_CONTEXT_PATH }}
+          SADE_RELEASE_IMAGE: ${{ inputs.release_image }}
+          SADE_PROFILE: ${{ vars.SADE_PROFILE || vars.SADE_PAYMENT_PROFILE }}
+          SADE_TARGET_HOST: ${{ vars.SADE_TARGET_HOST || vars.SADE_PAYMENT_TARGET_HOST }}
+          SADE_TARGET_PORT: ${{ vars.SADE_TARGET_PORT || vars.SADE_PAYMENT_TARGET_PORT }}
+          SADE_NAMESPACE: ${{ vars.SADE_NAMESPACE || vars.SADE_PAYMENT_NAMESPACE }}
+          SADE_GATEWAY_EXPORT: ${{ vars.SADE_GATEWAY_EXPORT || vars.SADE_PAYMENT_GATEWAY_EXPORT }}
         run: bash .github/scripts/sade_deploy_evidence.sh sade-release sade-evidence/sade-build-evidence.json
       - uses: actions/upload-artifact@v4
         with:
@@ -147,6 +175,7 @@ jobs:
       SADE_SOURCE_ID: ${{ vars.SADE_SOURCE_ID }}
       SADE_CA_CERT: ${{ vars.SADE_CA_CERT }}
       SADE_CI_BUILD_ID: ${{ needs.capture.outputs.build_id }}
+      SADE_BUILD_MODULE: ${{ needs.capture.outputs.module }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

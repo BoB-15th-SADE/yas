@@ -15,10 +15,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Read the required JDK
+        id: project
+        shell: bash
+        env:
+          SADE_JAVA_VERSION: ${{ vars.SADE_JAVA_VERSION }}
+        run: python3 .github/scripts/sade_ci_inputs.py describe --module . >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '25'
+          java-version: ${{ steps.project.outputs.java }}
           cache: maven
       - name: Build and test all Maven modules
         run: mvn -B clean verify
@@ -55,11 +61,17 @@ jobs:
     if: github.event.deleted == false
     outputs:
       release_attempt: ${{ steps.release.outputs.attempt }}
+      service: ${{ steps.build.outputs.service }}
+      module: ${{ steps.project.outputs.module }}
+      jar: ${{ steps.build.outputs.jar }}
     env:
       SADE_URL: ${{ vars.SADE_URL }}
       SADE_SOURCE_ID: ${{ vars.SADE_SOURCE_ID }}
       SADE_CA_CERT: ${{ vars.SADE_CA_CERT }}
       SADE_CI_TOOL_REF: ${{ vars.SADE_CI_TOOL_REF }}
+      SADE_MODULE: ${{ vars.SADE_MODULE || 'payment' }}
+      SADE_JAVA_VERSION: ${{ vars.SADE_JAVA_VERSION }}
+      SADE_SERVICE: ${{ vars.SADE_SERVICE }}
     steps:
       - uses: actions/checkout@v4
       - name: Validate SADE tooling revision
@@ -74,27 +86,38 @@ jobs:
           repository: BoB-15th-SADE/sade-api
           ref: ${{ env.SADE_CI_TOOL_REF }}
           path: sade-tool
+      - name: Read the Maven module and required JDK
+        id: project
+        shell: bash
+        run: python3.12 .github/scripts/sade_ci_inputs.py describe --module "$SADE_MODULE" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '25'
+          java-version: ${{ steps.project.outputs.java }}
           cache: maven
-      - name: Check runner Python
-        run: python3.12 --version
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         env:
           RUNNER_TOOL_CACHE: ${{ runner.temp }}/sade-uv-tool-cache
         with:
           version: '0.12.6'
           enable-cache: false
-      - name: Install payment reactor dependencies
+      - name: Install the selected reactor dependencies
         shell: bash
-        run: (cd payment && sh mvnw -B -f ../pom.xml -pl payment -am org.codehaus.mojo:flatten-maven-plugin:1.6.0:flatten -DflattenMode=resolveCiFriendlies -DupdatePomFile=true -DskipTests install)
-      - name: Resolve the actual payment dependencies
+        run: |
+          bash .github/scripts/sade_maven.sh -pl "$SADE_MODULE" -am \
+            org.codehaus.mojo:flatten-maven-plugin:1.6.0:flatten \
+            -DflattenMode=resolveCiFriendlies -DupdatePomFile=true -DskipTests clean install
+      - name: Read Maven build settings and resolved JARs
         shell: bash
         run: |
           mkdir -p sade-evidence
-          (cd payment && sh mvnw -B -f ../pom.xml -pl payment org.apache.maven.plugins:maven-dependency-plugin:3.7.1:tree -DoutputType=json -DoutputFile="$GITHUB_WORKSPACE/sade-evidence/dependencies.json")
+          bash .github/scripts/sade_maven.sh --version > sade-evidence/maven-version.txt
+          bash .github/scripts/sade_maven.sh -pl "$SADE_MODULE" -am \
+            org.apache.maven.plugins:maven-help-plugin:3.5.1:effective-pom \
+            -Doutput="$GITHUB_WORKSPACE/sade-evidence/effective-pom.xml"
+          bash .github/scripts/sade_maven.sh -pl "$SADE_MODULE" \
+            org.apache.maven.plugins:maven-dependency-plugin:3.7.1:list -DincludeScope=runtime \
+            -DoutputAbsoluteArtifactFilename=true -DoutputFile="$GITHUB_WORKSPACE/sade-evidence/resolved-jars.txt"
       - name: Build and install the pinned SADE javac plugin
         shell: bash
         run: |
@@ -102,17 +125,20 @@ jobs:
           javac -d sade-evidence/plugin-classes sade-tool/deploy/integrations/spring/compiler/Plugin.java
           cp -R sade-tool/deploy/integrations/spring/compiler/META-INF sade-evidence/plugin-classes/
           jar --create --file sade-evidence/sade-javac-plugin.jar -C sade-evidence/plugin-classes .
-          (cd payment && sh mvnw -B -f ../pom.xml org.apache.maven.plugins:maven-install-plugin:3.1.4:install-file \
+          bash .github/scripts/sade_maven.sh -N org.apache.maven.plugins:maven-install-plugin:3.1.4:install-file \
             -Dfile="$GITHUB_WORKSPACE/sade-evidence/sade-javac-plugin.jar" \
             -DgroupId=com.example.sade -DartifactId=sade-javac-plugin \
-            -Dversion="$SADE_CI_TOOL_REF" -Dpackaging=jar)
-      - name: Prepare approved sources and resolved JARs
+            -Dversion="$SADE_CI_TOOL_REF" -Dpackaging=jar
+      - name: Prepare approved sources and reactor dependencies
+        id: build
         shell: bash
         run: |
-          python3.12 .github/scripts/sade_ci_inputs.py \
-            --dependency-tree sade-evidence/dependencies.json \
-            --output-dir sade-evidence
-      - name: Package payment with SADE symbols
+          python3.12 .github/scripts/sade_ci_inputs.py prepare --module "$SADE_MODULE" \
+            --effective-pom sade-evidence/effective-pom.xml \
+            --resolved-jars sade-evidence/resolved-jars.txt \
+            --toolchain sade-evidence/maven-version.txt \
+            --output-dir sade-evidence >> "$GITHUB_OUTPUT"
+      - name: Package the selected module with SADE symbols
         shell: bash
         env:
           PYTHONPATH: ${{ github.workspace }}/sade-tool/libs/sade-common/src
@@ -121,33 +147,31 @@ jobs:
             --approval sade-evidence/approval.json \
             --report sade-evidence/compiler-symbols.tsv \
             --output sade-evidence/approved.tsv
-          (cd payment && sh mvnw -B -f ../pom.xml -pl payment -Psade-ci clean package \
+          bash .github/scripts/sade_maven.sh -pl "$SADE_MODULE" -Psade-ci clean package \
             -Dmaven.test.skip=true \
             -Dsade.plugin.version="$SADE_CI_TOOL_REF" \
-            -Dsade.source.root="$GITHUB_WORKSPACE/payment" \
+            -Dsade.source.root="$GITHUB_WORKSPACE/$SADE_MODULE" \
             -Dsade.approved.tsv="$GITHUB_WORKSPACE/sade-evidence/approved.tsv" \
-            -Dsade.report.out="$GITHUB_WORKSPACE/sade-evidence/compiler-symbols.tsv")
-      - name: Collect evidence from the packaged payment JAR
+            -Dsade.report.out="$GITHUB_WORKSPACE/sade-evidence/compiler-symbols.tsv"
+      - name: Collect evidence from the packaged Spring Boot JAR
         shell: bash
+        env:
+          SADE_SERVICE_NAME: ${{ steps.build.outputs.service }}
+          SADE_JAR: ${{ steps.build.outputs.jar }}
         run: |
-          jars=(payment/target/payment-*.jar)
-          if [[ ${#jars[@]} -ne 1 || ! -f ${jars[0]} ]]; then
-            echo 'Expected exactly one packaged payment JAR' >&2
-            exit 1
-          fi
           mkdir -p sade-release
-          cp "${jars[0]}" sade-release/payment.jar
+          cp "$SADE_JAR" sade-release/service.jar
           uv run --project sade-tool --frozen --no-dev --package sade-code-worker \
             --python "$(command -v python3.12)" --no-managed-python \
             python -m sade_code_worker.scan.build_evidence \
-            --jar sade-release/payment.jar --service payment --revision "$GITHUB_SHA" \
+            --jar sade-release/service.jar --service "$SADE_SERVICE_NAME" --revision "$GITHUB_SHA" \
             --out sade-evidence/sade-build-evidence.json
           jq -e --slurpfile report sade-evidence/sade-build-evidence.json '
-            (.approved_dependencies | to_entries[] | select(.key | startswith("com.yas:payment-paypal:"))
-              | .value.binary.sha256) as $compiler_jar
-            | [$report[0].dependencies[] | select(.sha256 == $compiler_jar)] as $matches
-            | if ($matches | length) == 1 then .build.artifact_sha256 = $report[0].build.sha256
-              else error("Packaged payment-paypal JAR does not match the compiler dependency") end
+            if all(.approved_dependencies[]; .binary.sha256 as $sha
+                | ([$report[0].dependencies[] | select(.sha256 == $sha)] | length) == 1)
+            then .build.artifact_sha256 = $report[0].build.sha256
+            else error("A packaged reactor JAR differs from the compiler dependency")
+            end
           ' sade-evidence/approval.json > sade-evidence/packaged-approval.json
       - name: Package SADE scan input
         shell: bash
@@ -171,14 +195,14 @@ jobs:
       - name: Verify enriched scan of the pushed commit
         shell: bash
         run: bash .github/scripts/sade_scan.sh final
-      - name: Prepare the verified payment release
+      - name: Prepare the verified service release
         id: release
         run: |
           cp sade-evidence/sade-ci-input.json sade-evidence/sade-build-evidence.json sade-release/
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: yas-payment-release-${{ github.run_attempt }}
+          name: yas-${{ steps.build.outputs.service }}-release-${{ github.run_attempt }}
           path: sade-release/
           compression-level: 0
           if-no-files-found: error
@@ -191,7 +215,7 @@ jobs:
   release-payment:
     name: Release the verified payment image
     needs: sade-code-scan
-    if: github.repository == 'BoB-15th-SADE/yas'
+    if: github.repository == 'BoB-15th-SADE/yas' && needs.sade-code-scan.outputs.module == 'payment' && needs.sade-code-scan.outputs.service == 'payment'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -202,6 +226,8 @@ jobs:
     env:
       IMAGE: ghcr.io/bob-15th-sade/yas-payment
       BUILD_ATTEMPT: ${{ needs.sade-code-scan.outputs.release_attempt }}
+      BUILD_MODULE: ${{ needs.sade-code-scan.outputs.module }}
+      BUILD_JAR: ${{ needs.sade-code-scan.outputs.jar }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -212,13 +238,13 @@ jobs:
         id: jar
         shell: bash
         run: |
-          digest=$(sha256sum sade-release/payment.jar | cut -d' ' -f1)
-          jq -e --arg commit "$GITHUB_SHA" --arg digest "$digest" --arg build "$GITHUB_RUN_ID-$BUILD_ATTEMPT" '
-            .build.commit == $commit and .build.module == "payment" and .build.build_id == $build
+          digest=$(sha256sum sade-release/service.jar | cut -d' ' -f1)
+          jq -e --arg commit "$GITHUB_SHA" --arg digest "$digest" --arg build "$GITHUB_RUN_ID-$BUILD_ATTEMPT" --arg module "$BUILD_MODULE" '
+            .build.commit == $commit and .build.module == $module and .build.build_id == $build
             and .build.artifact_sha256 == $digest
           ' sade-release/sade-ci-input.json >/dev/null
-          mkdir -p payment/target
-          cp sade-release/payment.jar payment/target/payment.jar
+          mkdir -p "$(dirname "$BUILD_JAR")"
+          cp sade-release/service.jar "$BUILD_JAR"
           echo "sha256=$digest" >> "$GITHUB_OUTPUT"
           echo "attempt=$BUILD_ATTEMPT" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
@@ -231,7 +257,7 @@ jobs:
         id: publish
         uses: docker/build-push-action@v6
         with:
-          context: ./payment
+          context: ./${{ env.BUILD_MODULE }}
           platforms: linux/amd64
           push: true
           tags: ${{ env.IMAGE }}:sha-${{ github.sha }}-${{ github.run_attempt }}

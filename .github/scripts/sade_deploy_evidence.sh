@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-: "${SADE_PAYMENT_CONTAINER:?Set the SADE_PAYMENT_CONTAINER environment variable}"
+: "${SADE_CONTAINER:?Set the SADE_CONTAINER environment variable}"
 : "${SADE_ENVIRONMENT:?Set the deployment environment}"
 : "${SADE_DEPLOYMENT_VERSION:?Set the deployment version}"
 : "${SADE_CONFIG_REVISION:?Set the deployed configuration revision}"
@@ -11,53 +11,60 @@ destination=${2:?Provide the deployment evidence report path}
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 digest=$(jq -er --arg commit "$GITHUB_SHA" --arg id "$SADE_CI_BUILD_ID" '
-  select(.build.commit == $commit and .build.module == "payment" and .build.build_id == $id)
+  select(.build.commit == $commit and (.build.module | strings | length > 0) and .build.build_id == $id)
   | .build.artifact_sha256 | select(test("^[0-9a-f]{64}$"))
 ' "$release/sade-ci-input.json")
-jq -e --arg commit "$GITHUB_SHA" --arg digest "$digest" '
-  .service == "payment" and .build.revision == $commit and .build.sha256 == $digest
-' "$release/sade-build-evidence.json" >/dev/null
+service=$(jq -er --arg commit "$GITHUB_SHA" --arg digest "$digest" '
+  select(.build.revision == $commit and .build.sha256 == $digest)
+  | .service | select(test("^[A-Za-z0-9][A-Za-z0-9._-]*$"))
+' "$release/sade-build-evidence.json")
+release_jar="$release/service.jar"
+if [[ ! -f "$release_jar" ]]; then release_jar="$release/$service.jar"; fi
 
-running_container() {
-  docker inspect --type container -- "$SADE_PAYMENT_CONTAINER" | jq -ce '
-    .[0] | select(.State.Running) | {id: .Id, image: .Config.Image, started: .State.StartedAt}
-  '
+container_identity() {
+  jq -ce '.[0] | select(.State.Running) | {id: .Id, image: .Config.Image, started: .State.StartedAt}'
 }
 
-before=$(running_container)
+inspection=$(docker inspect --type container -- "$SADE_CONTAINER")
+before=$(container_identity <<< "$inspection")
 container=$(jq -er '.id' <<< "$before")
 image_digest=$(jq -er '.image | capture("@(?<digest>sha256:[a-f0-9]{64})$").digest' <<< "$before")
-if [[ -n ${SADE_PAYMENT_RELEASE_IMAGE:-} && "$image_digest" != "${SADE_PAYMENT_RELEASE_IMAGE##*@}" ]]; then
-  echo 'Running payment image does not match the released digest' >&2
+if [[ -n ${SADE_RELEASE_IMAGE:-} && "$image_digest" != "${SADE_RELEASE_IMAGE##*@}" ]]; then
+  echo 'Running image does not match the released digest' >&2
   exit 1
 fi
-docker cp "$container:/app.jar" "$work/payment.jar"
-if ! cmp -s "$release/payment.jar" "$work/payment.jar"; then
-  echo 'Running payment JAR differs from the verified CI release' >&2
-  exit 1
-fi
-
-port=${SADE_PAYMENT_MAPPINGS_PORT:-8081}
-path=${SADE_PAYMENT_MAPPINGS_PATH:-/payment/actuator/mappings}
-if [[ ! "$port" =~ ^[0-9]{1,5}$ || "$path" != /* ]]; then
-  echo 'Expected a port and an absolute Actuator path' >&2
-  exit 1
-fi
-docker exec "$container" wget -q -T 15 -O - "http://127.0.0.1:$port$path" > "$work/mappings.json"
-if [[ $(running_container) != "$before" ]]; then
-  echo 'The payment container changed during evidence collection' >&2
+jar_path=$(python3.12 "$script_dir/sade_container.py" jar <<< "$inspection")
+docker cp "$container:$jar_path" "$work/service.jar"
+if ! cmp -s "$release_jar" "$work/service.jar"; then
+  echo 'Running JAR differs from the verified CI release' >&2
   exit 1
 fi
 
-options=(--service payment --revision "$GITHUB_SHA" --jar "$work/payment.jar"
+settings=$(python3.12 "$script_dir/sade_container.py" mappings "$work/service.jar" <<< "$inspection")
+port=$(jq -er '.port' <<< "$settings")
+path=$(jq -er '.path' <<< "$settings")
+if ! docker exec "$container" wget -q -T 15 -O - "http://127.0.0.1:$port$path" > "$work/mappings.json"; then
+  echo "Actuator mappings collection failed at the container's loopback endpoint. Check the internal endpoint and SADE_MAPPINGS_PORT/SADE_MAPPINGS_PATH." >&2
+  exit 1
+fi
+after=$(docker inspect --type container -- "$SADE_CONTAINER" | container_identity)
+if [[ "$after" != "$before" ]]; then
+  echo 'The container changed during evidence collection' >&2
+  exit 1
+fi
+
+options=(--service "$service" --revision "$GITHUB_SHA" --jar "$work/service.jar"
          --mappings "$work/mappings.json" --environment "$SADE_ENVIRONMENT"
-         --deployment-version "$SADE_DEPLOYMENT_VERSION" --context-path /payment
-         --out "$work/report.json")
-if [[ -n ${SADE_PAYMENT_PROFILE:-} ]]; then options+=(--profile "$SADE_PAYMENT_PROFILE"); fi
-if [[ -n ${SADE_PAYMENT_TARGET_HOST:-} ]]; then options+=(--target-host "$SADE_PAYMENT_TARGET_HOST"); fi
-if [[ -n ${SADE_PAYMENT_TARGET_PORT:-} ]]; then options+=(--target-port "$SADE_PAYMENT_TARGET_PORT"); fi
-if [[ -n ${SADE_PAYMENT_NAMESPACE:-} ]]; then options+=(--namespace "$SADE_PAYMENT_NAMESPACE"); fi
+         --deployment-version "$SADE_DEPLOYMENT_VERSION" --out "$work/report.json")
+context=$(jq -r '.context' <<< "$settings")
+profile=${SADE_PROFILE:-$(jq -r '.profile' <<< "$settings")}
+if [[ -n "$context" ]]; then options+=(--context-path "$context"); fi
+if [[ -n "$profile" ]]; then options+=(--profile "$profile"); fi
+if [[ -n ${SADE_TARGET_HOST:-} ]]; then options+=(--target-host "$SADE_TARGET_HOST"); fi
+if [[ -n ${SADE_TARGET_PORT:-} ]]; then options+=(--target-port "$SADE_TARGET_PORT"); fi
+if [[ -n ${SADE_NAMESPACE:-} ]]; then options+=(--namespace "$SADE_NAMESPACE"); fi
 uv run --project sade-tool --frozen --no-dev --package sade-code-worker \
   --python "$(command -v python3.12)" --no-managed-python \
   python -m sade_code_worker.scan.build_evidence "${options[@]}"
@@ -80,7 +87,7 @@ if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.+~-]{0,199}', revision):
     raise SystemExit('Invalid deployment configuration revision')
 now = datetime.now(timezone.utc)
 observed_at = now.isoformat(timespec='seconds')
-if gateway_file := os.environ.get('SADE_PAYMENT_GATEWAY_EXPORT'):
+if gateway_file := os.environ.get('SADE_GATEWAY_EXPORT'):
     with Path(gateway_file).open('rb') as source:
         data = source.read(4 * 1024**2 + 1)
     if len(data) > 4 * 1024**2:

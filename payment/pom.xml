@@ -106,29 +106,4 @@
             </plugin>
         </plugins>
     </build>
-    <profiles>
-        <profile>
-            <id>sade-ci</id>
-            <build>
-                <plugins>
-                    <plugin>
-                        <groupId>org.apache.maven.plugins</groupId>
-                        <artifactId>maven-compiler-plugin</artifactId>
-                        <configuration>
-                            <compilerArgs>
-                                <arg>-Xplugin:SadeCiSymbols ${sade.source.root} ${sade.approved.tsv} ${sade.report.out} module-jvm-main-v1</arg>
-                            </compilerArgs>
-                            <annotationProcessorPaths combine.children="append">
-                                <path>
-                                    <groupId>com.example.sade</groupId>
-                                    <artifactId>sade-javac-plugin</artifactId>
-                                    <version>${sade.plugin.version}</version>
-                                </path>
-                            </annotationProcessorPaths>
-                        </configuration>
-                    </plugin>
-                </plugins>
-            </build>
-        </profile>
-    </profiles>
 </project>

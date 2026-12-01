@@ -26,19 +26,21 @@ sade_request() (
   fi
 )
 
+report=sade-evidence/sade-build-evidence.json
 if [[ "$phase" == final ]]; then
   build_id=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
-  payload=$(jq '{repo,branch,scan_root,build,commit:.build.commit}' sade-evidence/sade-ci-input.json)
+  payload=$(jq -ce '{repo,branch,scan_root,build,commit:.build.commit}' sade-evidence/sade-ci-input.json)
 elif [[ "$phase" == deployed ]]; then
   build_id=${SADE_CI_BUILD_ID:?Set the verified CI build ID}
+  module=${SADE_BUILD_MODULE:?Set the verified CI build module}
   digest=$(jq -er --arg commit "$GITHUB_SHA" '
-    select(.service == "payment" and .build.revision == $commit)
+    select(.build.revision == $commit)
     | .build.sha256 | select(test("^[0-9a-f]{64}$"))
-  ' sade-evidence/sade-build-evidence.json)
+  ' "$report")
   payload=$(jq -n --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" \
-    --arg commit "$GITHUB_SHA" --arg build "$build_id" --arg digest "$digest" \
+    --arg commit "$GITHUB_SHA" --arg build "$build_id" --arg digest "$digest" --arg module "$module" \
     '{repo:$repo,branch:$branch,commit:$commit,
-      build:{commit:$commit,module:"payment",build_id:$build,artifact_sha256:$digest}}')
+      build:{commit:$commit,module:$module,build_id:$build,artifact_sha256:$digest}}')
 else
   echo "Unknown scan phase: $phase" >&2
   exit 1
@@ -81,9 +83,9 @@ done < <(jq -r '.artifacts[].name' <<< "$detail")
 
 jq -e --arg commit "$GITHUB_SHA" '.repo.commit == $commit' \
   sade-code-scan-results/code_inventory.json >/dev/null
-jq -e --arg build "$build_id" \
-  --slurpfile report sade-evidence/sade-build-evidence.json \
-  '.payload.build.build_id == $build and .payload.build.module == "payment"
+jq -e --arg build "$build_id" --argjson request "$payload" \
+  --slurpfile report "$report" \
+  '.payload.build.build_id == $build and .payload.build.module == $request.build.module
     and .payload.build.artifact_sha256 == $report[0].build.sha256' \
   sade-code-scan-results/code_evidence.json >/dev/null
 compiler=$(jq -r '.payload.ci_enrichment.compiler.status' sade-code-scan-results/code_evidence.json)
@@ -91,8 +93,8 @@ if [[ "$compiler" != accepted && ( "$phase" != deployed || "$compiler" != partia
   jq -c '.payload.ci_enrichment.compiler | {status, reasons}' sade-code-scan-results/code_evidence.json >&2
   exit 1
 fi
-jq -e --arg phase "$phase" --slurpfile report sade-evidence/sade-build-evidence.json '
-  any(.build_evidence[]?; .service == "payment" and .revision_match == "match"
+jq -e --arg phase "$phase" --slurpfile report "$report" '
+  any(.build_evidence[]?; .service == $report[0].service and .revision_match == "match"
     and .build == $report[0].build and .dependencies == $report[0].dependencies
     and ($phase != "deployed" or (.ci_build_match == "match"
       and .capture == $report[0].capture and .registered_routes == $report[0].registered_routes
