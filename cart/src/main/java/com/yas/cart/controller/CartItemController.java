@@ -33,6 +33,16 @@ public class CartItemController {
         return Map.of("status", "ok", "component", "cart");
     }
 
+    @GetMapping("/storefront/cart/ci-scan-check-v3")
+    public Map<String, String> getCiScanCheckV3() {
+        return Map.of("status", "ok", "component", "cart", "check", "ci-scan");
+    }
+
+    @GetMapping("/storefront/cart/ci-scan-check-v3/summary")
+    public Map<String, String> getCiScanCheckV3Summary() {
+        return Map.of("component", "cart", "check", "ci-scan-summary");
+    }
+
     @PostMapping("/storefront/cart/items")
     public ResponseEntity<CartItemGetVm> addCartItem(@Valid @RequestBody CartItemPostVm cartItemPostVm) {
         CartItemGetVm cartItemGetVm = cartItemService.addCartItem(cartItemPostVm);
