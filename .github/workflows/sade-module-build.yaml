@@ -60,7 +60,7 @@ jobs:
       - name: Read the Maven module and required JDK
         id: project
         shell: bash
-        run: python3.12 .github/scripts/sade_ci_inputs.py describe --module "$SADE_MODULE" >> "$GITHUB_OUTPUT"
+        run: python3 .github/scripts/sade_ci_inputs.py describe --module "$SADE_MODULE" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
