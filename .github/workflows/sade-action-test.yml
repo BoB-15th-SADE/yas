@@ -26,7 +26,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sh cart/mvnw -B -f "$GITHUB_WORKSPACE/pom.xml" -pl cart -am -DskipTests clean package
+          (cd cart && sh ./mvnw -B -f "$GITHUB_WORKSPACE/pom.xml" -pl cart -am -DskipTests clean package)
           jars=(cart/target/*.jar)
           [[ ${#jars[@]} == 1 && -f "${jars[0]}" ]]
           echo "jar=${jars[0]}" >> "$GITHUB_OUTPUT"
