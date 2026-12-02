@@ -416,4 +416,35 @@
             </plugin>
         </plugins>
     </build>
+    <profiles>
+        <profile>
+            <id>sade-ci</id>
+            <repositories>
+                <repository>
+                    <id>sade-packages</id>
+                    <url>https://maven.pkg.github.com/bob-15th-sade/sade-api</url>
+                </repository>
+            </repositories>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-compiler-plugin</artifactId>
+                        <configuration>
+                            <compilerArgs>
+                                <arg>-Xplugin:SadeCiSymbols ${sade.source.root} ${sade.approved.tsv} ${sade.report.out} module-jvm-main-v1</arg>
+                            </compilerArgs>
+                            <annotationProcessorPaths combine.children="append">
+                                <path>
+                                    <groupId>io.github.bob15thsade</groupId>
+                                    <artifactId>sade-javac-plugin</artifactId>
+                                    <version>1.0.0</version>
+                                </path>
+                            </annotationProcessorPaths>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

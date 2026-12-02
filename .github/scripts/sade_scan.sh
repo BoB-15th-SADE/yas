@@ -97,18 +97,29 @@ done < <(jq -r '.artifacts[].name' <<< "$detail")
 jq -e --arg commit "$GITHUB_SHA" '.repo.commit == $commit' \
   sade-code-scan-results/code_inventory.json >/dev/null
 if [[ "$phase" == indexed ]]; then
-  missing=$(jq -r --slurpfile index sade-evidence/sade-build-index.json '
-    .build_evidence as $reports
-    | $index[0].modules[]
-    | .module as $module
-    | select(any($reports[]?;
-        .module == $module and .file == (".sade-ci/modules/" + $module + "/sade-build-evidence.json")
-        and (.revision_match == "match" or .build_inputs_match == "match")) | not)
-    | .module
-  ' sade-code-scan-results/code_inventory.json)
+  verification=sade-code-scan-results/verified-modules.json
+  jq --arg commit "$GITHUB_SHA" --slurpfile index sade-evidence/sade-build-index.json '
+    ($index[0].modules | map(.module)) as $modules
+    | [.build_evidence[]?
+        | .module as $module
+        | select(($modules | index($module)) != null
+          and .file == (".sade-ci/modules/" + $module + "/sade-build-evidence.json")
+          and (.revision_match == "match" or .build_inputs_match == "match")
+          and (.build.sha256 | strings | test("^[0-9a-f]{64}$")))] as $reports
+    | ($reports | map(.module) | unique) as $verified
+    | {verified: $verified, missing: ($modules - $verified),
+       current: [$reports[] | select(.revision_match == "match" and .build.revision == $commit)
+                 | {module, jar_sha256: .build.sha256}]}
+  ' sade-code-scan-results/code_inventory.json > "$verification"
+  missing=$(jq -r '.missing[]' "$verification")
+  modules=$(jq '.verified | length' "$verification")
   if [[ -n "$missing" ]]; then
     printf 'Missing verified CI JAR evidence for:\n%s\n' "$missing" >&2
-    exit 1
+    if [[ "${SADE_ALLOW_PARTIAL_INDEX:-false}" != true || "$modules" -eq 0 ]]; then
+      exit 1
+    fi
+    jq -r '"Continuing without verified CI JAR evidence for: " + (.missing | join(", "))' \
+      "$verification" >> "$GITHUB_STEP_SUMMARY"
   fi
 else
   jq -e --arg build "$build_id" --argjson request "$payload" \
@@ -147,7 +158,6 @@ done
 [[ -n "$mapped" ]] || { echo "Dashboard mapping timed out" >&2; exit 1; }
 count=$(jq '.apis | length' sade-code-scan-results/code_inventory.json)
 if [[ "$phase" == indexed ]]; then
-  modules=$(jq '.modules | length' sade-evidence/sade-build-index.json)
   printf 'SADE scan %s: %s APIs, verified CI JAR evidence for %s modules, dashboard run %s\n' \
     "$scan_id" "$count" "$modules" "$mapped" >> "$GITHUB_STEP_SUMMARY"
   jq -r '
