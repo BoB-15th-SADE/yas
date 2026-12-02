@@ -6,6 +6,9 @@ on:
       module:
         required: true
         type: string
+      jar_sha256:
+        description: SHA-256 of the CI JAR verified by CodeScan when called from YAS CI
+        type: string
       branch_tags:
         description: Publish the existing short-SHA and branch tags
         type: boolean
@@ -62,8 +65,13 @@ jobs:
         env:
           BUILD_ATTEMPT: ${{ steps.archive.outputs.attempt }}
           OWNER: ${{ github.repository_owner }}
+          VERIFIED_JAR_DIGEST: ${{ inputs.jar_sha256 }}
         run: |
           digest=$(sha256sum sade-release/service.jar | cut -d' ' -f1)
+          if [[ -n "$VERIFIED_JAR_DIGEST" && "$digest" != "$VERIFIED_JAR_DIGEST" ]]; then
+            echo 'The release JAR does not match the JAR verified by CodeScan' >&2
+            exit 1
+          fi
           jq -e --arg commit "$GITHUB_SHA" --arg digest "$digest" --arg module "$SADE_MODULE" \
             --arg build "$GITHUB_RUN_ID-$BUILD_ATTEMPT" '
             .build.commit == $commit and .build.module == $module and .build.build_id == $build

@@ -84,10 +84,16 @@ jobs:
     needs: [backend, frontend, plan, sade-build]
     if: >-
       !cancelled() && needs.backend.result == 'success' && needs.frontend.result == 'success' &&
-      needs.plan.result == 'success' && (needs.sade-build.result == 'success' ||
+      needs.plan.result == 'success' && (needs.sade-build.result == 'success' || needs.sade-build.result == 'failure' ||
       (needs.sade-build.result == 'skipped' && needs.plan.outputs.build == '[]'))
     runs-on: [self-hosted, sade-local]
     timeout-minutes: 90
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      release: ${{ steps.release-plan.outputs.modules }}
+      payment_jar: ${{ steps.release-plan.outputs.payment_jar }}
     env:
       SADE_URL: ${{ vars.SADE_URL }}
       SADE_SOURCE_ID: ${{ vars.SADE_SOURCE_ID }}
@@ -102,7 +108,37 @@ jobs:
         shell: bash
         env:
           SADE_CODE_SCAN_API_TOKEN: ${{ secrets.SADE_CODE_SCAN_API_TOKEN }}
+          SADE_ALLOW_PARTIAL_INDEX: ${{ needs.sade-build.result == 'failure' && 'true' || 'false' }}
         run: bash .github/scripts/sade_scan.sh indexed
+      - name: Select images with scan-verified JARs
+        id: release-plan
+        uses: actions/github-script@v7
+        env:
+          PLANNED_RELEASES: ${{ needs.plan.outputs.release }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const planned = JSON.parse(process.env.PLANNED_RELEASES);
+            const { current } = JSON.parse(fs.readFileSync('sade-code-scan-results/verified-modules.json', 'utf8'));
+            const artifacts = planned.length ? await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+              ...context.repo, run_id: context.runId,
+            }) : [];
+            const names = new Set(artifacts.filter(artifact => !artifact.expired).map(artifact => artifact.name));
+            const releases = [];
+            for (const { module, fingerprint } of planned) {
+              if (!names.has(`sade-module-${fingerprint}`)) continue;
+              const prefix = `yas-${module}-release-`;
+              const published = [...names].some(name => {
+                if (!name.startsWith(prefix)) return false;
+                const attempt = Number(name.slice(prefix.length));
+                return Number.isSafeInteger(attempt) && attempt >= 1 && attempt <= Number(process.env.GITHUB_RUN_ATTEMPT);
+              });
+              if (!published) continue;
+              const digests = [...new Set(current.filter(row => row.module === module).map(row => row.jar_sha256))];
+              if (digests.length === 1) releases.push({ module, jar_sha256: digests[0] });
+            }
+            core.setOutput('modules', releases.filter(row => row.module !== 'payment'));
+            core.setOutput('payment_jar', releases.find(row => row.module === 'payment')?.jar_sha256 ?? '');
       - uses: actions/upload-artifact@v4
         with:
           name: sade-code-scan-${{ github.sha }}
@@ -111,8 +147,8 @@ jobs:
 
   release:
     name: Release the verified ${{ matrix.module }} image
-    needs: [plan, sade-code-scan]
-    if: github.repository == 'BoB-15th-SADE/yas' && needs.plan.outputs.release_without_payment != '[]'
+    needs: sade-code-scan
+    if: github.repository == 'BoB-15th-SADE/yas' && needs.sade-code-scan.outputs.release != '[]'
     permissions:
       actions: read
       contents: read
@@ -120,15 +156,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.release_without_payment) }}
+        include: ${{ fromJSON(needs.sade-code-scan.outputs.release) }}
     uses: ./.github/workflows/sade-module-image.yaml
     with:
       module: ${{ matrix.module }}
+      jar_sha256: ${{ matrix.jar_sha256 }}
 
   release-payment:
     name: Release the verified payment image
-    needs: [plan, sade-code-scan]
-    if: github.repository == 'BoB-15th-SADE/yas' && needs.plan.outputs.payment == 'true'
+    needs: sade-code-scan
+    if: github.repository == 'BoB-15th-SADE/yas' && needs.sade-code-scan.outputs.payment_jar != ''
     permissions:
       actions: read
       contents: read
@@ -136,6 +173,7 @@ jobs:
     uses: ./.github/workflows/sade-module-image.yaml
     with:
       module: payment
+      jar_sha256: ${{ needs.sade-code-scan.outputs.payment_jar }}
 
   deploy-payment:
     name: Deploy payment and verify the deployment in SADE
