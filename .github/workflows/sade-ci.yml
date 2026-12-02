@@ -3,6 +3,10 @@ name: SADE CodeScan
 on:
   push:
     branches: [feat/ci-test]
+    paths-ignore:
+      - '.github/workflows/sade-ci.yml'
+      - '.github/workflows/sade-cd-test.yml'
+      - '.github/scripts/sade_cd_test.sh'
 
 permissions:
   contents: read

@@ -1,0 +1,56 @@
+name: Verify SADE CD with a deployed Cart JAR
+
+on:
+  push:
+    branches: [feat/ci-test]
+    paths:
+      - '.github/workflows/sade-cd-test.yml'
+      - '.github/scripts/sade_cd_test.sh'
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  cart:
+    runs-on: [self-hosted, sade-local]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Find Docker on the local runner
+        shell: bash
+        run: echo /usr/local/bin >> "$GITHUB_PATH"
+      - name: Build Cart and upload CI evidence
+        id: ci
+        uses: BoB-15th-SADE/sade-api/.github/actions/sade-action@58ec8dbe39312f1675b01a6873eb139eb0478285
+        with:
+          module: cart
+          build-tool: maven
+          request-scan: 'false'
+      - name: Deploy Cart on the test runner and verify Actuator
+        id: deployment
+        shell: bash
+        run: bash .github/scripts/sade_cd_test.sh
+      - name: Collect CD evidence and verify the SADE scan
+        id: sade
+        uses: BoB-15th-SADE/sade-api/.github/actions/sade-action@58ec8dbe39312f1675b01a6873eb139eb0478285
+        with:
+          phase: cd
+          ci-artifact-id: ${{ steps.ci.outputs.artifact-id }}
+          jar: ${{ steps.deployment.outputs.jar }}
+          service: cart
+          mappings-url: ${{ steps.deployment.outputs.mappings-url }}
+          environment: staging
+          context-path: /cart
+          deployment-version: ${{ github.sha }}
+          server: ${{ vars.SADE_URL }}
+          source-id: ${{ vars.SADE_SOURCE_ID }}
+          ca-cert: ${{ vars.SADE_CA_CERT }}
+        env:
+          SADE_CODE_SCAN_API_TOKEN: ${{ secrets.SADE_CODE_SCAN_API_TOKEN }}
+      - name: Clean up the Cart test deployment
+        if: always()
+        shell: bash
+        run: bash .github/scripts/sade_cd_test.sh clean
