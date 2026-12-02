@@ -32,10 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Fingerprint the checked-out Maven reactor
-        run: |
-          python3 -B .github/scripts/sade_build_index.py --commit "$GITHUB_SHA" > sade-build-index-full.json
-          jq '.modules |= map(select(.module == "cart" or .module == "product"))' sade-build-index-full.json > sade-build-index.json
-          jq -e '.modules | length == 2' sade-build-index.json >/dev/null
+        run: python3 -B .github/scripts/sade_build_index.py --commit "$GITHUB_SHA" > sade-build-index.json
       - name: Reuse module evidence with the same inputs
         id: choose
         uses: actions/github-script@v7

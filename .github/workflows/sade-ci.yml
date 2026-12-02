@@ -1,4 +1,4 @@
-name: Verify YAS partial SADE scan
+name: SADE CodeScan
 
 on:
   push:
@@ -6,115 +6,17 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
-  plan:
-    name: Plan affected Spring Boot builds
-    if: github.event.deleted == false
-    permissions:
-      actions: read
-      contents: read
-    uses: ./.github/workflows/sade-build-plan.yaml
-
-  sade-build:
-    name: Collect evidence for ${{ matrix.module }}
-    needs: plan
-    if: needs.plan.outputs.build != '[]'
-    permissions:
-      contents: read
-      packages: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan.outputs.build) }}
-    uses: ./.github/workflows/sade-module-build.yaml
-    secrets:
-      SADE_MAVEN_TOKEN: ${{ secrets.SADE_MAVEN_TOKEN }}
+  sade:
+    uses: BoB-15th-SADE/sade-api/.github/workflows/sade-ci.yml@1eaf946e2437bbaeaf4ccd93851fc2afb053620f
     with:
-      module: ${{ matrix.module }}
-      fingerprint: ${{ matrix.fingerprint }}
-      tool_ref: 1293f6fd0dfc960b4021c71d4023fcf7f1a6c0e7
-
-  sade-code-scan:
-    name: Scan code in SADE
-    needs: [plan, sade-build]
-    if: >-
-      !cancelled() &&
-      needs.plan.result == 'success' && (needs.sade-build.result == 'success' || needs.sade-build.result == 'failure' ||
-      (needs.sade-build.result == 'skipped' && needs.plan.outputs.build == '[]'))
-    runs-on: [self-hosted, sade-local]
-    timeout-minutes: 90
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      release: ${{ steps.release-plan.outputs.modules }}
-      payment_jar: ${{ steps.release-plan.outputs.payment_jar }}
-    env:
-      SADE_URL: ${{ vars.SADE_URL }}
-      SADE_SOURCE_ID: ${{ vars.SADE_SOURCE_ID }}
-      SADE_CA_CERT: ${{ vars.SADE_CA_CERT }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: sade-code-evidence-index
-          path: sade-evidence
-          github-token: ${{ github.token }}
-          run-id: ${{ github.run_id }}
-      - name: Verify the indexed scan of the pushed commit
-        shell: bash
-        env:
-          SADE_CODE_SCAN_API_TOKEN: ${{ secrets.SADE_CODE_SCAN_API_TOKEN }}
-          SADE_ALLOW_PARTIAL_INDEX: ${{ needs.sade-build.result == 'failure' && 'true' || 'false' }}
-        run: bash .github/scripts/sade_scan.sh indexed
-      - name: Select images with scan-verified JARs
-        id: release-plan
-        uses: actions/github-script@v7
-        env:
-          PLANNED_RELEASES: ${{ needs.plan.outputs.release }}
-        with:
-          script: |
-            const fs = require('node:fs');
-            const planned = JSON.parse(process.env.PLANNED_RELEASES);
-            const { current } = JSON.parse(fs.readFileSync('sade-code-scan-results/verified-modules.json', 'utf8'));
-            const artifacts = planned.length ? await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
-              ...context.repo, run_id: context.runId,
-            }) : [];
-            const names = new Set(artifacts.filter(artifact => !artifact.expired).map(artifact => artifact.name));
-            const releases = [];
-            for (const { module, fingerprint } of planned) {
-              if (!names.has(`sade-module-${fingerprint}`)) continue;
-              const prefix = `yas-${module}-release-`;
-              const published = [...names].some(name => {
-                if (!name.startsWith(prefix)) return false;
-                const attempt = Number(name.slice(prefix.length));
-                return Number.isSafeInteger(attempt) && attempt >= 1 && attempt <= Number(process.env.GITHUB_RUN_ATTEMPT);
-              });
-              if (!published) continue;
-              const digests = [...new Set(current.filter(row => row.module === module).map(row => row.jar_sha256))];
-              if (digests.length === 1) releases.push({ module, jar_sha256: digests[0] });
-            }
-            core.setOutput('modules', releases.filter(row => row.module !== 'payment'));
-            core.setOutput('payment_jar', releases.find(row => row.module === 'payment')?.jar_sha256 ?? '');
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sade-code-scan-${{ github.sha }}
-          path: sade-code-scan-results/
-          overwrite: true
-
-  verify-release:
-    name: Verify only the successful module is eligible for release
-    needs: [sade-build, sade-code-scan]
-    if: >-
-      !cancelled() && needs.sade-build.result == 'failure' && needs.sade-code-scan.result == 'success'
-    runs-on: ubuntu-latest
-    env:
-      RELEASES: ${{ needs.sade-code-scan.outputs.release }}
-      PAYMENT_JAR: ${{ needs.sade-code-scan.outputs.payment_jar }}
-    steps:
-      - name: Check the selected modules
-        shell: bash
-        run: |
-          jq -e 'length == 1 and .[0].module == "product" and (.[0].jar_sha256 | test("^[0-9a-f]{64}$"))' <<< "$RELEASES"
-          test -z "$PAYMENT_JAR"
+      module: cart
+      server: ${{ vars.SADE_URL }}
+      source-id: ${{ vars.SADE_SOURCE_ID }}
+      scan-runner: sade-local
+      ca-cert: ${{ vars.SADE_CA_CERT }}
+    secrets:
+      SADE_CODE_SCAN_API_TOKEN: ${{ secrets.SADE_CODE_SCAN_API_TOKEN }}
+      SADE_MAVEN_TOKEN: ${{ secrets.SADE_MAVEN_TOKEN }}
