@@ -1,4 +1,4 @@
-name: Verify YAS Maven profile and compiler evidence
+name: SADE CodeScan
 
 on:
   push:
@@ -9,59 +9,14 @@ permissions:
   packages: read
 
 jobs:
-  build:
-    name: Verify YAS Cart profiles and build the compiler receipt
-    runs-on: [self-hosted, sade-local]
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '25'
-          server-id: sade-packages
-          server-username: SADE_MAVEN_USERNAME
-          server-password: SADE_MAVEN_TOKEN
-      - id: build
-        name: Diagnose an incomplete profile and build without a configured profile
-        shell: bash
-        env:
-          PROFILE_TEST_TOOL: ${{ secrets.SADE_YAS_PROFILE_TEST_TOOL }}
-          SADE_MAVEN_USERNAME: ${{ github.actor }}
-          SADE_MAVEN_TOKEN: ${{ github.token }}
-        run: |
-          test -n "$PROFILE_TEST_TOOL"
-          test "$(shasum -a 256 "$PROFILE_TEST_TOOL/deploy/integrations/spring/maven_evidence.py" | cut -d' ' -f1)" = c716bad73878bebb0509082cc011e0c620457d53151cbc533e47ffa393c67586
-          "$PROFILE_TEST_TOOL/.venv/bin/python" .github/scripts/sade_verify_maven_profile.py
-      - name: Verify JAR and compiler input in the same job
-        uses: BoB-15th-SADE/sade-api/.github/actions/sade-action@1293f6fd0dfc960b4021c71d4023fcf7f1a6c0e7
-        with:
-          jar: ${{ steps.build.outputs.bundle }}/app.jar
-          compiler-input: ${{ steps.build.outputs.bundle }}/sade-ci-input.json
-          service: cart
-          publish: 'false'
-          request-scan: 'false'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: yas-cart-profile-build
-          path: ${{ steps.build.outputs.bundle }}
-          if-no-files-found: error
-          compression-level: 0
-
   sade:
-    name: Verify Cart compiler evidence in the separate scan workflow
-    needs: build
-    uses: BoB-15th-SADE/sade-api/.github/workflows/sade-cicd.yml@dda26eba4ea4fde9408500fa17faa39a081fc843
+    uses: BoB-15th-SADE/sade-api/.github/workflows/sade-ci.yml@1eaf946e2437bbaeaf4ccd93851fc2afb053620f
     with:
-      build-artifact: yas-cart-profile-build
-      jar: app.jar
-      compiler-input: sade-ci-input.json
-      service: cart
+      module: cart
       server: ${{ vars.SADE_URL }}
       source-id: ${{ vars.SADE_SOURCE_ID }}
       scan-runner: sade-local
       ca-cert: ${{ vars.SADE_CA_CERT }}
     secrets:
       SADE_CODE_SCAN_API_TOKEN: ${{ secrets.SADE_CODE_SCAN_API_TOKEN }}
+      SADE_MAVEN_TOKEN: ${{ secrets.SADE_MAVEN_TOKEN }}
