@@ -4,7 +4,7 @@ on:
   push:
     branches: [ "feat/ci" ]
     paths-ignore:
-      - '.github/**'
+      - '.github/workflows/yas-ci.yaml'
 
 permissions:
   contents: read
