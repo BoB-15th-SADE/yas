@@ -9,6 +9,9 @@ on:
       fingerprint:
         required: true
         type: string
+      tool_ref:
+        description: Full SHA of the SADE tooling commit
+        type: string
     secrets:
       SADE_MAVEN_TOKEN:
         required: false
@@ -22,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      SADE_CI_TOOL_REF: ${{ vars.SADE_CI_TOOL_REF }}
+      SADE_CI_TOOL_REF: ${{ inputs.tool_ref || vars.SADE_CI_TOOL_REF }}
       SADE_MODULE: ${{ inputs.module }}
       SADE_JAVA_VERSION: ${{ vars.SADE_JAVA_VERSION }}
     steps:
@@ -38,7 +41,7 @@ jobs:
             exit 1
           fi
           if [[ ! "$SADE_CI_TOOL_REF" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "Set the SADE_CI_TOOL_REF repository variable to the full SHA of the SADE tooling commit" >&2
+            echo "Set tool_ref or SADE_CI_TOOL_REF to the full SHA of the SADE tooling commit" >&2
             exit 1
           fi
       - uses: actions/checkout@v4

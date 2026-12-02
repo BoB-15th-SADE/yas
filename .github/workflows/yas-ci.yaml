@@ -78,6 +78,7 @@ jobs:
     with:
       module: ${{ matrix.module }}
       fingerprint: ${{ matrix.fingerprint }}
+      tool_ref: 1293f6fd0dfc960b4021c71d4023fcf7f1a6c0e7
 
   sade-code-scan:
     name: Scan code in SADE
@@ -104,6 +105,8 @@ jobs:
         with:
           name: sade-code-evidence-index
           path: sade-evidence
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
       - name: Verify the indexed scan of the pushed commit
         shell: bash
         env:
