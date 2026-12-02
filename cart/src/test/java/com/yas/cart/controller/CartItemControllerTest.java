@@ -55,6 +55,16 @@ class CartItemControllerTest {
             .andExpect(jsonPath("$.status").value("ok"));
     }
 
+    @Test
+    void testCiScanCheckV2ReturnsCartStatusWithoutServiceCalls() throws Exception {
+        mockMvc.perform(get("/storefront/cart/ci-scan-check-v2"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("ok"))
+            .andExpect(jsonPath("$.component").value("cart"));
+
+        verifyNoInteractions(cartItemService);
+    }
+
     @Nested
     class AddToCartTest {
 
