@@ -40,7 +40,7 @@ public class CartItemController {
 
     @GetMapping("/storefront/cart/ci-scan-check-v3/summary")
     public Map<String, String> getCiScanCheckV3Summary() {
-        return Map.of("component", "cart", "check", "ci-scan-summary");
+        return Map.of("component", "cart", "check", "ci-scan-summary", "workflow", "generated");
     }
 
     @PostMapping("/storefront/cart/items")
