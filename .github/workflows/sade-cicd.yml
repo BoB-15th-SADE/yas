@@ -1,29 +1,28 @@
-name: SADE indexed CI/CD verification
-
-on:
+name: SADE CodeScan
+'on':
   push:
-    branches: [feat/cd-test]
-
+    branches:
+    - feat/cd-test
 permissions:
   actions: read
   contents: read
   packages: read
-
 jobs:
   sade:
     uses: BoB-15th-SADE/sade-api/.github/workflows/sade-cicd.yml@3cc792f826575655c0e3fb353416d1adf5f0fc77
     with:
-      maven-index-tool-ref: 3cc792f826575655c0e3fb353416d1adf5f0fc77
-      module: ${{ vars.SADE_CICD_MODULE }}
       build-tool: maven
-      deploy-script: ${{ vars.SADE_DEPLOY_SCRIPT }}
-      deploy-runner: ${{ vars.SADE_DEPLOY_RUNNER }}
-      scan-runner: ${{ vars.SADE_DEPLOY_RUNNER }}
-      deployment-environment: ${{ vars.SADE_DEPLOY_ENVIRONMENT }}
-      service: ${{ vars.SADE_SERVICE }}
       server: ${{ vars.SADE_URL }}
       source-id: ${{ vars.SADE_SOURCE_ID }}
       ca-cert: ${{ vars.SADE_CA_CERT }}
+      scan-runner: ${{ vars.SADE_SCAN_RUNNER || vars.SADE_DEPLOY_RUNNER || 'ubuntu-latest'
+        }}
+      module: ${{ vars.SADE_DEPLOY_SCRIPT != '' && vars.SADE_CICD_MODULE || '.' }}
+      service: ${{ vars.SADE_DEPLOY_SCRIPT != '' && vars.SADE_SERVICE || '' }}
+      deploy-script: ${{ vars.SADE_DEPLOY_SCRIPT }}
+      deploy-runner: ${{ vars.SADE_DEPLOY_RUNNER }}
+      deployment-environment: ${{ vars.SADE_DEPLOY_ENVIRONMENT || 'staging' }}
+      maven-index-tool-ref: 3cc792f826575655c0e3fb353416d1adf5f0fc77
     secrets:
       SADE_CODE_SCAN_API_TOKEN: ${{ secrets.SADE_CODE_SCAN_API_TOKEN }}
       SADE_MAVEN_TOKEN: ${{ secrets.SADE_MAVEN_TOKEN }}
